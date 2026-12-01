@@ -25,6 +25,10 @@ tr.tot td{border-top:2px solid var(--line)}
 .drlog{max-height:560px;overflow:auto}tr.needrow td{background:rgba(34,197,94,.06)}
 .mockgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:6px}.mockpick{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:5px 8px}.mp-n{font-weight:800;color:var(--accent);min-width:20px}
 .cfbdraft{border-color:var(--accent)}
+.recaps{display:flex;flex-direction:column;gap:6px}.recap{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 12px}.recap summary{cursor:pointer}.recap p{margin:8px 0 2px;line-height:1.55}
+.an-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:4px 18px;margin-top:10px}.an-sec p{margin:2px 0 8px;line-height:1.5}.an-sec ul{margin:2px 0 8px 18px;padding:0}
+tr.drrow{cursor:pointer}tr.drrow.sel td{background:rgba(245,179,1,.10)}
+.powgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:10px;margin-top:10px}.powcard{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 
 :root{
   --bg:#0b1220; --panel:#121b2e; --panel2:#18233a; --line:#24314d; --text:#e8edf7; --muted:#8f9bb5;
@@ -576,6 +580,7 @@ var S = null;
 function loadInitial(){
   var emb=null, loc=null;
   try{ emb = JSON.parse(document.getElementById('league-data').textContent); }catch(e){}
+  if(emb && emb.gz){ EMB_GZ = emb; emb = null; }
   try{ loc = JSON.parse(localStorage.getItem(LS_KEY)); }catch(e){}
   if(emb && loc) return (loc.savedAt||0) > (emb.savedAt||0) ? loc : emb;
   return emb || loc || null;
@@ -596,9 +601,24 @@ function newLeague(startYear){
 
 /* ---------- saving ---------- */
 var artifactNS = null, saveTimer=null;
+// the league is saved inside the page gzip-compressed (base64), so big leagues stay well under the page size limit
+function gzB64(str){
+  if(typeof CompressionStream==='undefined') return Promise.resolve(null);
+  try{ var cs = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Response(cs).arrayBuffer().then(function(buf){ var b = new Uint8Array(buf), out = '', CH = 0x8000; for(var i=0;i<b.length;i+=CH) out += String.fromCharCode.apply(null, b.subarray(i, i+CH)); return btoa(out); }).catch(function(){ return null; });
+  }catch(e){ return Promise.resolve(null); }
+}
+function unGzB64(b64){
+  var bin = atob(b64), b = new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) b[i] = bin.charCodeAt(i);
+  return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+var EMB_GZ = null;
 function buildDoc(){
   DOC.active = S;
-  var json = SER(DOC).replace(/</g,'\\u003c');
+  var raw = SER(DOC);
+  return gzB64(raw).then(function(z){ return buildDocWith(z ? JSON.stringify({gz:z, savedAt:DOC.savedAt}) : raw.replace(/</g,'\\u003c')); });
+}
+function buildDocWith(json){
   return '<!DOCTYPE html>\n<html lang="en">\n<head>\n' + HEAD_HTML + '\n' + STYLE_HTML + '\n<script id="league-data" type="application/json">' + json + '<\/script>\n<\/head>\n<body>\n' + SHELL_HTML + '\n' + SCRIPT_HTML + '\n<\/body>\n<\/html>\n';
 }
 function setSaveStatus(txt, cls){ var el=document.getElementById('savestat'); if(!el)return; el.textContent=txt; el.className='savestat '+(cls||''); }
@@ -610,7 +630,7 @@ function persist(){
   idbSet(LS_KEY, json);
   if(!artifactNS){ setSaveStatus('Saved in this browser — use Save / Load to back up', 'warn'); return; }
   setSaveStatus('Saving league…','');
-  CODE_READY.then(function(ok){ if(!ok) throw {code:'code_unavailable'}; return artifactNS.publish(buildDoc()); }).then(function(){
+  CODE_READY.then(function(ok){ if(!ok) throw {code:'code_unavailable'}; return buildDoc(); }).then(function(html){ return artifactNS.publish(html); }).then(function(){
     setSaveStatus('League saved ✓','ok');
   }).catch(function(e){
     var code = (e && (e.code || e.name)) || 'error';
@@ -1891,7 +1911,7 @@ function genStats(p, role, gp, tc, teamRec){
   if(s.rec!=null && s.tgt!=null && s.rec > s.tgt) s.tgt = s.rec;
   if(s.att){ s.cmp = Math.min(s.cmp, s.att); s.rate = passerRating(s.cmp,s.att,s.pyds,s.ptd,s.int); }
   s.fit = fit.label; s.arch = p.arch; if(p.pos!=='K'&&p.pos!=='P') s.sch = teamScheme(t, p.pos);
-  s.score = Math.round((prodScore(p.pos, s) + (o-60)*0.25 + (teamRec?teamRec.w*0.25:0))*10)/10;
+  s.score = Math.round((prodScore(p.pos, s) + (o-60)*0.55 + (teamRec?teamRec.w*0.25:0))*10)/10;
   return s;
 }
 function passerRating(c,a,y,t,i){
@@ -2711,7 +2731,7 @@ function render(){
   yp.innerHTML = '<span class="lname">'+esc(leagueName(S))+'</span> · Next season <b>'+S.year+'</b> · '+S.seasons.length+' simulated <a class="switch" href="#leagues">Switch league</a>';
   if(isCfbTab(UI.tab)){
     if(!S.cfb || S.cfb.v!==2){ view.innerHTML = '<div class="card empty">Building the college football world — all 138 FBS schools, about 6,000 players…<\/div>'; setTimeout(function(){ cfbEnsure(); persist(); render(); }, 30); return; }
-    var cfn = {'c-home':renderCfbHome,'c-scores':renderCfbScores,'c-standings':renderCfbStandings,'c-poll':renderCfbPoll,'c-playoff':renderCfbPlayoff,'c-players':renderCfbPlayers,'c-stats':renderCfbStats,'c-awards':renderCfbAwards,'c-teams':renderCfbTeams,'c-recruit':renderCfbRecruit,'c-board':renderCfbBoard,'c-combine':renderCfbCombine,'c-history':renderCfbHistory}[UI.tab];
+    var cfn = {'c-home':renderCfbHome,'c-week':renderCfbWeek,'c-scores':renderCfbScores,'c-standings':renderCfbStandings,'c-poll':renderCfbPoll,'c-playoff':renderCfbPlayoff,'c-players':renderCfbPlayers,'c-stats':renderCfbStats,'c-awards':renderCfbAwards,'c-teams':renderCfbTeams,'c-recruit':renderCfbRecruit,'c-portal':renderCfbPortal,'c-board':renderCfbBoard,'c-combine':renderCfbCombine,'c-history':renderCfbHistory}[UI.tab];
     view.innerHTML = cfn(); return;
   }
   if(UI.tab==='draft' && (!S.cfb || S.cfb.v!==2)){ cfbEnsure(); persist(); }
@@ -3255,7 +3275,7 @@ function liveLine(p, y, wk){
 function liveAwardRace(y, wk, st){
   var aw = {allPro:[], proBowl:[]}, wins = {}; st.forEach(function(r){ wins[r.id] = r.w; });
   var played = S.players.filter(function(p){ return p.stats[y] && p.stats[y].gp; });
-  played.forEach(function(p){ var s = p.stats[y]; s.score = Math.round((prodScore(p.pos, s)*(17/Math.max(1,wk)) + (s.ovr-60)*.25 + (wins[s.tid]||0)*(17/Math.max(1,wk))*.25)*10)/10; });
+  played.forEach(function(p){ var s = p.stats[y]; s.score = Math.round((prodScore(p.pos, s)*(17/Math.max(1,wk)) + (s.ovr-60)*.55 + (wins[s.tid]||0)*(17/Math.max(1,wk))*.25)*10)/10; });
   function best(list){ var b=null; list.forEach(function(p){ if(!b || p.stats[y].score > b.stats[y].score) b = p; }); return b; }
   var off = {QB:1,RB:1,WR:1,TE:1,OT:1,OG:1,C:1,K:1,P:1}, enough = Math.max(1, Math.round(wk*.6));
   var reg = played.filter(function(p){ return p.stats[y].gp >= enough; });
@@ -3709,7 +3729,7 @@ function doDownload(kind, y){
     case 'allstats': return downloadFile(tag+'-all-player-seasons.csv', playerSeasonCSV(S.seasons.map(function(s){return s.year;})));
     case 'ratings': return downloadFile(tag+'-ratings-and-teams-by-year.csv', ratingsTeamsCSV());
     case 'backup': return downloadFile(tag+'-save-'+S.year+'.json', SER(S));
-    case 'app': return downloadFile('gridiron-dynasty.html', buildDoc());
+    case 'app': return buildDoc().then(function(html){ downloadFile('gridiron-dynasty.html', html); });
   }
 }
 /* --- Sheet-shaped data (shared by CSV, .xlsx and Google Sheets) --- */
@@ -4037,6 +4057,7 @@ function openPlayer(id){
   var curT = p.teamId!=null ? teamById(p.teamId) : null, fit = curT ? schemeFit(p, curT) : null, ad = archDef(p.pos, p.arch);
   h += '<h3>Player type &amp; attributes</h3><div class="row" style="gap:8px;margin-bottom:10px">'+archBadge(p)+'<span class="small muted">'+esc(ad.d||'')+'</span>'+(fit && fit.scheme? ' · '+fitBadge(fit.label)+' <span class="small muted">in '+esc(curT.abbr)+'\'s '+esc(fit.scheme)+' '+(SIDE[p.pos]==='off'?'offense':'defense')+'</span>' : '')+'</div>'+attrBars(p);
   h += weeklyLog(p);
+  h += seasonRecapsHTML(p);
   // teams
   h += '<h3>Teams</h3><div class="row" style="gap:6px">'+(spans.length? spans.map(function(sp,i){ var t=teamById(sp.tid); return (i?'<span class="muted">→</span>':'')+'<span class="badge" style="font-size:12px;padding:4px 8px"><b class="tlink" data-team="'+sp.tid+'">'+esc(t.city+' '+t.name)+'</b> '+(sp.upcoming? 'from '+sp.from : sp.from+(sp.to!==sp.from?'–'+sp.to:'')+(sp.now?'–now':''))+'</span>'; }).join('') : '<span class="badge" style="font-size:12px;padding:4px 8px">'+esc(tName(p.teamId))+'</span>')+'</div>';
   // rating & team by season
@@ -6352,9 +6373,11 @@ document.addEventListener('click', function(e){
   var scw = e.target.closest('[data-scweek]'); if(scw){ UI.scWeek = scw.getAttribute('data-scweek'); render(); return; }
   var rct = e.target.closest('[data-rectab]'); if(rct){ UI.recTab = rct.getAttribute('data-rectab'); render(); return; }
   var nk = e.target.closest('[data-newskind]'); if(nk){ UI.newsKind = nk.getAttribute('data-newskind'); render(); return; }
+  var drs = e.target.closest('[data-drsel]'); if(drs && !e.target.closest('a,[data-cp],[data-team],.tlink')){ UI.drSel = +drs.getAttribute('data-drsel'); render(); var sp = document.querySelector('.droom-spot'); if(sp) sp.scrollIntoView({behavior:'smooth', block:'start'}); return; }
   var cpl = e.target.closest('[data-cp]'); if(cpl){ e.preventDefault(); openCollegePlayer(+cpl.getAttribute('data-cp')); return; }
+  var ctt = e.target.closest('[data-cttab]'); if(ctt){ e.preventDefault(); var cp2 = ctt.getAttribute('data-cttab').split('|'); if(cp2[2]) CT_YEAR[+cp2[0]] = +cp2[2]; openCollegeTeam(+cp2[0], cp2[1]); var mm2 = document.querySelector('.modal'); if(mm2) mm2.scrollTop = 0; return; }
   var ctl = e.target.closest('[data-ct]'); if(ctl){ e.preventDefault(); openCollegeTeam(+ctl.getAttribute('data-ct')); return; }
-  var cfx = e.target.closest('[data-cfw],[data-cpw],[data-cfcat],[data-cfsort],[data-ccsort]'); if(cfx){ e.preventDefault(); ['cfw','cpw','cfcat','cfsort','ccsort'].forEach(function(k){ if(cfx.hasAttribute('data-'+k)) UI[k] = cfx.getAttribute('data-'+k); }); if(cfx.hasAttribute('data-cfcat')) UI.cfsort = null; render(); return; }
+  var cfx = e.target.closest('[data-cfw],[data-cpw],[data-cfcat],[data-cfsort],[data-ccsort],[data-cww]'); if(cfx){ e.preventDefault(); ['cfw','cpw','cfcat','cfsort','ccsort','cww'].forEach(function(k){ if(cfx.hasAttribute('data-'+k)) UI[k] = cfx.getAttribute('data-'+k); }); if(cfx.hasAttribute('data-cfcat')) UI.cfsort = null; render(); return; }
   var co = e.target.closest('[data-coach]'); if(co){ e.preventDefault(); openCoach(+co.getAttribute('data-coach')); return; }
   var cb = e.target.closest('[data-cmpbtn]'); if(cb){ UI.cmp = UI.cmp || [null,null]; var cid=+cb.getAttribute('data-cmpbtn'); if(UI.cmp[0]==null || UI.cmp[0]===cid) UI.cmp[0]=cid; else UI.cmp[1]=cid; if(UI.cmp[1]==null){ toast('Added to Compare — open another player and press Compare, or pick one on the Compare tab.'); } else { closeModal(); location.hash='#compare'; } return; }
   var trl = e.target.closest('[data-trade]'); if(trl){ e.preventDefault(); openTrade(+trl.getAttribute('data-trade')); return; }
@@ -6399,7 +6422,7 @@ document.addEventListener('click', function(e){
     case 'cancelpreview': UI.draftPreview=null; UI.draftErrors=[]; render(); break;
     case 'commit': { if(S.live){ toast('Finish the '+S.live.y+' season first — the next draft happens after it.'); break; } readPreviewEdits(); var n=UI.draftPreview.length, wasRoom = UI.drRoom; commitDraft(UI.draftPreview); UI.draftPreview=null; UI.draftErrors=[]; UI.draftText=''; UI.drRoom=false; reindex(); persist(); toast(n+' players added to the '+S.year+' class. Simulate the season when you\'re ready.'); if(wasRoom){ UI.tab='draft'; location.hash='#draft'; render(); window.scrollTo(0,0); } else { UI.tab='home'; location.hash='#home'; render(); } break; }
     case 'cfbdraft': { readDraftOptions(); if(S.live){ toast('Finish the '+S.live.y+' season first.'); break; } var rowsC = cfbDraftRows(S.year).slice(0, Math.max(32, +UI.fillTo||224)); UI.draftPreview = buildDraft([], rowsC, 'sim'); UI.draftErrors = []; drSetup(); render(); window.scrollTo(0,0); break; }
-    case 'drnext': drAdvance(t.getAttribute('data-n')); render(); break;
+    case 'drnext': drAdvance(t.getAttribute('data-n')); UI.drSel = null; render(); break;
     case 'drtable': UI.drTable = !UI.drTable; render(); break;
     case 'drcancel': UI.draftPreview = null; UI.drRoom = false; render(); break;
     case 'undodraft': { var Y=S.year; if(S.cfb && S.cfb.cls[Y]){ S.cfb.cls[Y].done = false; S.cfb.cls[Y].list.forEach(function(x){ delete x.drafted; }); } S.players = S.players.filter(function(p){return p.draftYear!==Y;}); reindex(); persist(); render(); toast('Removed the '+Y+' class.'); break; }
@@ -6417,11 +6440,15 @@ function fallbackCopy(txt){
 }
 document.addEventListener('change', function(e){
   var t=e.target;
-  if(t.hasAttribute('data-cfy')){ UI.cfy = +t.value; UI.cfw = null; UI.cpw = null; render(); return; }
+  if(t.hasAttribute('data-ctyear')){ var ti = +t.getAttribute('data-ctyear'); CT_YEAR[ti] = +t.value; openCollegeTeam(ti, 'seasons'); return; }
+  if(t.hasAttribute('data-cfy')){ UI.cfy = +t.value; UI.cfw = null; UI.cpw = null; UI.cww = null; render(); return; }
   if(t.hasAttribute('data-cfpf')){ UI.cfpf[t.getAttribute('data-cfpf')] = t.value; render(); return; }
   if(t.hasAttribute('data-cry')){ UI.cry = +t.value; render(); return; }
   if(t.hasAttribute('data-cby')){ UI.cby = +t.value; render(); return; }
   if(t.hasAttribute('data-cbpos')){ UI.cbpos = t.value; render(); return; }
+  if(t.hasAttribute('data-cpy')){ UI.cpy = +t.value; render(); return; }
+  if(t.hasAttribute('data-cppos')){ UI.cppos = t.value; render(); return; }
+  if(t.hasAttribute('data-cpst')){ UI.cpst = t.value; render(); return; }
   if(t.hasAttribute('data-cmp')){ var opt = Array.prototype.filter.call(document.querySelectorAll('#cmpList option'), function(o){ return o.value===t.value; })[0]; if(opt){ UI.cmp = UI.cmp||[null,null]; UI.cmp[+t.getAttribute('data-cmp')] = +opt.getAttribute('data-id'); render(); } return; }
   if(t.hasAttribute('data-filter')){
     var g=t.getAttribute('data-filter'), k=t.getAttribute('data-key');
@@ -6490,7 +6517,9 @@ function cfbColor(tid){
 }
 function cfbT(tid){ return S.cfb.teams[tid]; }
 function ctLink(tid, full, rank){ if(tid==null) return ''; var t = cfbT(tid); return '<span class="tlink" data-ct="'+tid+'" style="color:'+cfbColor(tid)+'">'+(rank?'<span class="crank">'+rank+'<\/span> ':'')+esc(full? t.name : t.abbr)+'<\/span>'; }
-function cpLink(p){ var tid = p.tid!=null ? p.tid : (p.cfb ? p.cfb.tid : null); return '<a class="plink" href="#" role="button" data-cp="'+p.id+'" style="color:'+(tid!=null?cfbColor(tid):'inherit')+'">'+esc(p.name)+'<\/a>'; }
+// a former player kept only in a past roster snapshot (left school without being drafted)
+function cfbGhost(r, tid){ return {id:r[0], name:r[1], pos:r[2], ovr:r[3], _role:r[4] ? 'Starter' : 'Backup', cls:r[5], age:r[6], ht:r[7], wt:r[8], num:r[9], tid:tid, tr:[], _past:true, _ghost:true}; }
+function cpLink(p){ if(p && p._ghost) return '<span title="Left school without being drafted">'+esc(p.name)+'<\/span>'; var tid = p.tid!=null ? p.tid : (p.cfb ? p.cfb.tid : null); return '<a class="plink" href="#" role="button" data-cp="'+p.id+'" style="color:'+(tid!=null?cfbColor(tid):'inherit')+'">'+esc(p.name)+'<\/a>'; }
 function cfbCls(p, y){ var st = p.cfb ? p.cfb.stats : p.stats; if(y!=null && st && st[y] && st[y].cls) return st[y].cls; var yrs = p.yrs || 1, rs = p.rsAt!=null && yrs > p.rsAt, k = Math.max(1, Math.min(4, yrs - (rs?1:0))); return (rs?'RS ':'')+['','FR','SO','JR','SR'][k]; }
 function cfbTid(p){ return p.tid!=null ? p.tid : (p.cfb ? p.cfb.tid : null); }
 function starsHtml(n){ return '<span class="stars" title="'+n+'-star recruit">'+'★★★★★'.slice(0,n)+'<span class="dim">'+'★★★★★'.slice(n)+'<\/span><\/span>'; }
@@ -6756,7 +6785,7 @@ function cfbCurY(){ var C = S.cfb; if(S.live && C.seasons[S.live.y]) return S.li
 function cfbShares(p, Y, s){
   var Z = S.cfb.seasons[Y], tid = s.tid, r = seeded(p.id*29 + Y, 313);
   var gs = Z.games.filter(function(g){ return g.h===tid || g.a===tid; }).sort(function(a,b){ return a.w-b.w; });
-  var ws = gs.map(function(g){ var mine = g.h===tid ? g.hs : g.as, opp = g.h===tid ? g.as : g.hs; var f = SIDE[p.pos]==='off' ? (mine+8)/36 : (opp+14)/40; return Math.max(.05, f*(.45 + r()*1.1)); });
+  var ws = gs.map(function(g){ var mine = g.h===tid ? g.hs : g.as, opp = g.h===tid ? g.as : g.hs; var f = SIDE[p.pos]==='off' ? (mine+8)/36 : (opp+14)/40; return Math.max(.05, f*(.6 + r()*.8)); });
   var tot = ws.reduce(function(a,b){ return a+b; }, 0) || 1;
   return gs.map(function(g,i){ return {g:g, f:ws[i]/tot}; });
 }
@@ -6789,7 +6818,7 @@ function cfbAwards(Y, upto){
   var pool = [];
   function lineOf(p){ return upto>=17 ? ((Z.st && Z.st[p.id]) || p.stats[Y]) : cfbLineThrough(p, Y, upto); }
   var src = C.players.slice(); (C.cls[Y+1] ? C.cls[Y+1].list : []).forEach(function(p){ src.push(p); });
-  src.forEach(function(p){ var s = lineOf(p); if(!s || !s.gp) return; var w = recs[s.tid].w; pool.push({p:p, s:s, sc:cfbProd(p, s, w) + w*(SIDE[p.pos]==='off' ? 7 : 3) + (p.pos==='QB' ? 25 : 0), w:w}); });
+  src.forEach(function(p){ var s = lineOf(p); if(!s || !s.gp) return; var w = recs[s.tid].w; pool.push({p:p, s:s, sc:cfbProd(p, s, w) + w*(SIDE[p.pos]==='off' ? 7 : 3) + (p.pos==='QB' ? 25 : 0) + ((s.ovr||p.ovr) - 75)*(SIDE[p.pos]==='off' ? 3.2 : 2.2), w:w}); });   // the best players get the benefit of the doubt
   pool.sort(function(a,b){ return b.sc-a.sc; });
   var heis = pool.filter(function(x){ return SIDE[x.p.pos]==='off' || x.sc > 0; }).slice(0, 10).map(function(x, i){ return {id:x.p.id, sc:x.sc}; });
   heis.forEach(function(h,i){ h.votes = Math.round(Math.pow(h.sc/heis[0].sc, 3)*2400*(i===0?1.15:1)); });
@@ -6816,6 +6845,8 @@ function cfbOnFinish(Y, silent){
   var C = S.cfb; if(!C || !C.seasons[Y] || C.seasons[Y].done) return;
   var Z = C.seasons[Y];
   C.players.forEach(function(p){ var s = Z.st[p.id]; if(s){ p.stats[Y] = s; p.gp++; } else if(p.rsY===Y){ p.stats[Y] = {gp:0, tid:p.tid, role:'Redshirt', ovr:p.ovr, cls:cfbCls(p)}; } });
+  // keep a compact roster of everyone who played, so past lineups stay complete after players leave school
+  Z.ros = {}; C.players.forEach(function(p){ var st = p.stats[Y]; if(!st || !st.gp) return; (Z.ros[st.tid] = Z.ros[st.tid]||[]).push([p.id, p.name, p.pos, st.ovr, st.role==='Starter'?1:0, st.cls, p.age, p.ht, p.wt, p.num]); });
   var A = cfbAwards(Y, 17); Z.heis = A.heis; Z.aw = A.aw; Z.aa = A.aa;
   Object.keys(A.aw).forEach(function(k){ var p = cfbFind(A.aw[k]); if(p) (p.aw = p.aw||[]).push(Y+' '+k); });
   A.aa.forEach(function(id){ var p = cfbFind(id); if(p) (p.aw = p.aw||[]).push(Y+' All-American'); });
@@ -6929,22 +6960,7 @@ function cfbDeclare(Y){
 function cfbOffseason(Y){
   var C = S.cfb;
   C.players.forEach(function(p){ delete p._bv; cfbGrow(p); p.yrs++; p.age = 17 + p.yrs; });
-  // transfer portal: buried backups and small-school stars move
-  var moved = 0, PWr = {}; C.teams.forEach(function(t){ PWr[t.id] = cfbDepth(t.id, null); });
-  C.players.slice().forEach(function(p){
-    if(moved >= 160 || p.yrs >= 5 || /Army|Navy|Air Force/.test(C.teams[p.tid].name)) return;
-    var d = PWr[p.tid][p.pos], rk = d.indexOf(p), n = SLOTS[p.pos]||1, t = C.teams[p.tid];
-    var g5star = !cfbIsP4(t) && p.ovr >= 78 && rnd() < .3;
-    var buried = rk >= n && p.ovr >= (d[n-1] ? d[n-1].ovr - 1 : 0) && rnd() < .25;
-    if(!g5star && !buried) return;
-    var dest = C.teams.filter(function(o){ if(o.id===p.tid) return false; var od = PWr[o.id][p.pos]; var weakest = od[n-1]; return (!weakest || weakest.ovr < p.ovr - 2) && (g5star ? o.prestige > t.prestige + 8 : Math.abs(o.prestige - t.prestige) < 25); });
-    if(!dest.length) return;
-    var to = dest[Math.floor(rnd()*dest.length)];
-    if(p.ovr >= 82) cfbNews(Y+1, '🔀 Transfer: '+cpLink(p)+' ('+p.pos+', '+p.ovr+') left '+ctLink(p.tid)+' for '+ctLink(to.id)+'.');
-    (p.moves = p.moves||[]).push({y:Y+1, from:p.tid, to:to.id});
-    PWr[p.tid][p.pos].splice(PWr[p.tid][p.pos].indexOf(p),1); PWr[to.id][p.pos].push(p); PWr[to.id][p.pos].sort(function(a,b){ return b.ovr-a.ovr; });
-    p.tid = to.id; moved++;
-  });
+  cfbPortal(Y);
   // recruiting: refill every roster
   var R = [];
   C.teams.forEach(function(t){
@@ -6960,8 +6976,9 @@ function cfbOffseason(Y){
   C.recruits[Y+1] = {top:R.slice(0,100).map(function(p){ return p.id; }), teams:Object.keys(cls).map(function(k){ return {tid:+k, pts:cls[k], n:R.filter(function(p){ return p.tid===+k; }).length, five:R.filter(function(p){ return p.tid===+k && p.stars===5; }).length, four:R.filter(function(p){ return p.tid===+k && p.stars===4; }).length}; }).sort(function(a,b){ return b.pts-a.pts; })};
   var r1 = C.recruits[Y+1].teams[0]; if(r1) cfbNews(Y+1, '✍️ '+ctLink(r1.tid, true)+' signed the No. 1 recruiting class for '+(Y+1)+' ('+r1.five+' five-stars, '+r1.four+' four-stars).');
   // keep the save small: old seasons keep results, not every player line
-  Object.keys(C.seasons).forEach(function(y){ if(C.seasons[y].done) delete C.seasons[y].st; });
+  Object.keys(C.seasons).forEach(function(y){ if(C.seasons[y].done) delete C.seasons[y].st; if(+y < Y - 6) delete C.seasons[y].ros; });
   // old draft classes keep only what the board needs (drafted players carry their full college file into the NFL)
+  Object.keys(C.portal||{}).forEach(function(y){ if(+y < Y - 5) delete C.portal[y]; });
   Object.keys(C.cls).forEach(function(y){ if(+y < Y) delete C.cls[y]; else if(+y <= Y && C.cls[y].done){ C.cls[y].list.forEach(function(x){ ['stats','attrOff','report','moves','pot','mob','comp'].forEach(function(k){ delete x[k]; }); }); C.cls[y].slim = true; } });
 }
 
@@ -6986,8 +7003,8 @@ function cfbDraftDone(Y){ var C = S.cfb; if(C && C.cls[Y]) C.cls[Y].done = true;
 /* =====================================================================
    College UI
    ===================================================================== */
-var CFB_TABS = [['c-home','Home'],['c-scores','Scores'],['c-standings','Conferences'],['c-poll','Top 25'],['c-playoff','Playoff & Bowls'],['c-players','Players'],['c-stats','Stats'],['c-awards','Awards'],['c-teams','Teams'],['c-recruit','Recruiting'],['c-board','Big Board'],['c-combine','Combine'],['c-history','History']];
-var CFB_GROUPS = [['Season','🏟️',['c-home','c-scores','c-standings','c-poll','c-playoff']],['Players','⭐',['c-players','c-stats','c-awards']],['Teams','🛡️',['c-teams','c-recruit']],['NFL Draft','🎓',['c-board','c-combine']],['More','📁',['c-history']]];
+var CFB_TABS = [['c-home','Home'],['c-week','Week Recap'],['c-scores','Scores'],['c-standings','Conferences'],['c-poll','Top 25'],['c-playoff','Playoff & Bowls'],['c-players','Players'],['c-stats','Stats'],['c-awards','Awards'],['c-teams','Teams'],['c-recruit','Recruiting'],['c-portal','Transfer Portal'],['c-board','Big Board'],['c-combine','Combine'],['c-history','History']];
+var CFB_GROUPS = [['Season','🏟️',['c-home','c-week','c-scores','c-standings','c-poll','c-playoff']],['Players','⭐',['c-players','c-stats','c-awards']],['Teams','🛡️',['c-teams','c-recruit','c-portal']],['NFL Draft','🎓',['c-board','c-combine']],['More','📁',['c-history']]];
 function isCfbTab(k){ return /^c-/.test(k||''); }
 function cfbYearSel(cur){
   var C = S.cfb, ys = Object.keys(C.seasons).map(Number).filter(function(y){ return C.seasons[y].done || (S.live && S.live.y===y); }).sort(function(a,b){ return b-a; });
@@ -7013,6 +7030,7 @@ function renderCfbHome(){
     var g = Z.games.filter(function(x){ return x.name==='National Championship'; })[0], hw = Z.heis && Z.heis[0] ? cfbFind(Z.heis[0].id) : null;
     h += '<div class="hero" style="margin-top:14px"><div class="trophy">🏆<\/div><div><div class="muted small">'+Y+' NATIONAL CHAMPIONS<\/div><h2>'+ctLink(Z.champ, true)+'<\/h2><div class="score">'+Math.max(g.hs,g.as)+' – '+Math.min(g.hs,g.as)+' over '+ctLink(Z.runner, true)+'<\/div>'+(hw ? '<div class="small muted">Heisman Trophy: '+cpLink(hw)+' ('+hw.pos+', '+ctLink(cfbTid(hw))+')<\/div>' : '')+'<\/div><\/div>';
   }
+  if(vis && vis < 17) h += cfbWeekPreviewHTML(Y, vis);
   h += '<div class="grid g2" style="margin-top:14px">';
   var poll = Z.polls[Math.max.apply(null, Object.keys(Z.polls).map(Number).filter(function(k){ return k<=vis; }))] || [], recs = cfbRecs(Z.games, vis);
   h += '<div class="card"><h2>'+(vis>=13 && vis<17 ? 'CFP Rankings' : vis>=17 ? 'Final Top 25' : 'AP Top 25')+'<\/h2><table class="compact"><tbody>'+poll.map(function(id,i){ var r = recs[id]; return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+ctLink(id, true)+'<\/td><td class="small muted">'+cfbT(id).conf+'<\/td><td class="n">'+r.w+'–'+r.l+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><a class="small" href="#c-poll">Full poll →<\/a><\/div>';
@@ -7090,7 +7108,7 @@ function renderCfbStats(){
   var seen = {}, rows = [];
   pool.forEach(function(p){ if(seen[p.id] || !def[3](p)) return; seen[p.id]=1; var s = Z.st && Z.st[p.id] ? cfbLineThrough(p, Y, vis) : (p.stats && p.stats[Y] && p.stats[Y].gp ? p.stats[Y] : p.cfb && p.cfb.stats && p.cfb.stats[Y]); if(s && s.gp && s[def[2]]) rows.push({p:p, s:s}); });
   rows.sort(function(a,b){ return (b.s[key]||0) - (a.s[key]||0); });
-  h += '<table><thead><tr><th class="nosort">#<\/th><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort">Class<\/th><th class="nosort n">GP<\/th>'+def[1].map(function(k){ return '<th class="nosort n'+(k===key?' sorted':'')+'"><a data-cfsort="'+k+'">'+CFB_LBL[k]+(k===key?' ▼':'')+'<\/a><\/th>'; }).join('')+'<\/tr><\/thead><tbody>'+rows.slice(0,60).map(function(x,i){ return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+cpLink(x.p)+'<\/td><td>'+x.p.pos+'<\/td><td>'+ctLink(x.s.tid)+'<\/td><td class="small">'+esc(x.s.cls||'')+'<\/td><td class="n">'+x.s.gp+'<\/td>'+def[1].map(function(k){ return '<td class="n">'+(x.s[k]!=null ? fmtN(x.s[k]) : '')+'<\/td>'; }).join('')+'<\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
+  h += '<table><thead><tr><th class="nosort">#<\/th><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort n">Team record<\/th><th class="nosort">Class<\/th><th class="nosort n">GP<\/th>'+def[1].map(function(k){ return '<th class="nosort n'+(k===key?' sorted':'')+'"><a data-cfsort="'+k+'">'+CFB_LBL[k]+(k===key?' ▼':'')+'<\/a><\/th>'; }).join('')+'<\/tr><\/thead><tbody>'+rows.slice(0,60).map(function(x,i){ return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+cpLink(x.p)+'<\/td><td>'+x.p.pos+'<\/td><td>'+ctLink(x.s.tid)+'<\/td><td class="n small">'+cfbRecCell(Y, x.s.tid)+'<\/td><td class="small">'+esc(x.s.cls||'')+'<\/td><td class="n">'+x.s.gp+'<\/td>'+def[1].map(function(k){ return '<td class="n">'+(x.s[k]!=null ? fmtN(x.s[k]) : '')+'<\/td>'; }).join('')+'<\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
   return h;
 }
 function renderCfbPlayers(){
@@ -7128,18 +7146,45 @@ function renderCfbRecruit(){
   h += '<div class="card"><h2>Top recruits<\/h2><table class="compact"><tbody>'+R.top.slice(0,60).map(function(id,i){ var p = cfbFind(id); if(!p) return ''; return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+cpLink(p)+'<\/td><td>'+p.pos+'<\/td><td>'+starsHtml(p.stars)+'<\/td><td>'+ctLink(cfbTid(p))+'<\/td><td class="small muted">'+esc(hometown(p))+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
   return h + '<\/div>';
 }
-function cfbBoardYear(){ var C = S.cfb, ys = Object.keys(C.cls).map(Number).sort(function(a,b){ return b-a; }); return UI.cby && C.cls[UI.cby] ? +UI.cby : ys[0]; }
+// the next class that hasn't declared yet: projected from players who'll be draft-eligible after this college season
+function cfbNextDraftYear(){ return S.live ? S.live.y + 1 : (S.cfb.cls[S.year] && !S.cfb.cls[S.year].done ? null : S.year + 1); }
+function cfbBoardYear(){
+  var C = S.cfb, ys = Object.keys(C.cls).map(Number).sort(function(a,b){ return b-a; }), nx = cfbNextDraftYear();
+  if(UI.cby && (C.cls[UI.cby] || +UI.cby===nx)) return +UI.cby;
+  if(nx && !C.cls[nx] && (!ys.length || C.cls[ys[0]].done)) return nx;
+  return ys[0];
+}
+function cfbProjBoard(D){
+  var C = S.cfb, Y = D - 1, Z = C.seasons[Y], vis = Z ? cfbVis(Y) : 0, base = cfbBaseline();
+  var list = C.players.filter(function(p){ return p.yrs >= 3 && p.rsY!==Y; }).map(function(p){
+    var car = cfbCareer(p), live = Z && Z.st && vis ? cfbLineThrough(p, Y, vis) : null;
+    if(live) CFB_KEYS.forEach(function(k){ if(live[k]) car[k] = (car[k]||0) + live[k]; });
+    var sr = p.gp + (live && live.gp ? 1 : 0) >= 4 || p.yrs >= 5 || (p.gp >= 3 && !vis);
+    return {p:p, sr:sr, v:p.ovr + (POSVAL[p.pos]||0) + Math.min(3, cfbProd(p, car, 0)/400) + (p.yrs<=3 ? .8 : 0), car:car};
+  }).sort(function(a,b){ return b.v - a.v; }).slice(0, 150);
+  list.slice().sort(function(a,b){ return b.p.ovr - a.p.ovr; }).forEach(function(x,i){ x.col = Math.round(clamp(base.at(i+1), 45, 99)); });
+  return list;
+}
+function renderCfbProjBoard(D){
+  var C = S.cfb, pos = UI.cbpos || 'all', all = cfbProjBoard(D), Y = D-1, vis = C.seasons[Y] ? cfbVis(Y) : 0;
+  var list = all.map(function(x,i){ x.rank = i+1; return x; }).filter(function(x){ return pos==='all' || x.p.pos===pos; });
+  var yrs = Object.keys(C.cls).map(Number).concat([D]).sort(function(a,b){ return b-a; });
+  var h = '<div class="card"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">'+D+' NFL Draft Big Board <span class="badge blue">Projected<\/span><\/h2><div class="small muted">The '+(D-1)+' draft is done, so this is next year\'s board: draft-eligible players ranked by rating, position value and production'+(vis ? ' through '+CFB_WEEK_NAME(vis) : '')+'. Players declare after the '+Y+' season — underclassmen may go back to school. Combine results come in the spring.<\/div><\/div><div class="row"><select class="mini" data-cby="1">'+yrs.map(function(y){ return '<option value="'+y+'"'+(y===D?' selected':'')+'>'+y+(y===D?' (projected)':'')+'<\/option>'; }).join('')+'<\/select><select class="mini" data-cbpos="1"><option value="all">All positions<\/option>'+POS_LIST.map(function(p){ return '<option'+(p===pos?' selected':'')+'>'+p+'<\/option>'; }).join('')+'<\/select><\/div><\/div>';
+  h += '<table><thead><tr><th class="nosort">Rank<\/th><th class="nosort">Prospect<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort">Class<\/th><th class="nosort n">Age at draft<\/th><th class="nosort n">College rating<\/th><th class="nosort">Projection<\/th><th class="nosort">'+Y+' so far<\/th><th class="nosort">Status<\/th><\/tr><\/thead><tbody>'+list.map(function(x){ var p = x.p, s = vis && C.seasons[Y].st ? cfbLineThrough(p, Y, vis) : null; return '<tr><td><b>'+x.rank+'<\/b><\/td><td><span class="pcell">'+cfbHead(p, 28)+cpLink(p)+'<\/span><\/td><td>'+p.pos+'<\/td><td>'+ctLink(p.tid)+'<\/td><td class="small">'+cfbCls(p)+'<\/td><td class="n">'+(18+p.yrs)+'<\/td><td class="n">'+ovrBadge(x.col)+'<\/td><td class="small">Round '+Math.min(7, Math.ceil(x.rank/22))+'<\/td><td class="small">'+(s ? cfbStatSummary(p, s) : '<span class="muted">—<\/span>')+'<\/td><td class="small">'+(x.sr ? 'Senior — final season' : '<span class="muted">Underclassman — may return<\/span>')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
+  return h;
+}
 function renderCfbBoard(){
   var C = S.cfb, D = cfbBoardYear(); if(D==null) return '<div class="card empty">Players declare for the NFL Draft after the national championship.<\/div>';
+  if(!C.cls[D]) return renderCfbProjBoard(D);
   var cl = C.cls[D], pos = UI.cbpos || 'all';
   var list = cl.list.filter(function(p){ return pos==='all' || p.pos===pos; }).sort(function(a,b){ return a.rank-b.rank; });
-  var h = cfbMockHTML(D) + '<div class="card"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">'+D+' NFL Draft Big Board<\/h2><div class="small muted">'+cl.list.length+' prospects with combine invites · '+cl.under+' underclassmen'+(cl.base ? ' · college ratings matched to your '+cl.base+' imported draft picks' : '')+(cl.done ? ' · draft complete' : '')+'<\/div><\/div><div class="row"><select class="mini" data-cby="1">'+Object.keys(C.cls).sort().reverse().map(function(y){ return '<option'+(+y===D?' selected':'')+'>'+y+'<\/option>'; }).join('')+'<\/select><select class="mini" data-cbpos="1"><option value="all">All positions<\/option>'+POS_LIST.map(function(p){ return '<option'+(p===pos?' selected':'')+'>'+p+'<\/option>'; }).join('')+'<\/select>'+(!cl.done && D===S.year && !S.live ? '<a class="btn primary" href="#draft">Run the draft →<\/a>' : '')+'<\/div><\/div>';
-  h += '<table><thead><tr><th class="nosort">Rank<\/th><th class="nosort">Prospect<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort">Class<\/th><th class="nosort n">Grade<\/th><th class="nosort">Projection<\/th><th class="nosort n">College<\/th><th class="nosort n">40<\/th><th class="nosort n">RAS<\/th><th class="nosort">Result<\/th><\/tr><\/thead><tbody>'+list.map(function(p){ var c = p.combine||{}; return '<tr><td><b>'+p.rank+'<\/b><\/td><td><span class="pcell">'+cfbHead(p, 28)+cpLink(p)+'<\/span><\/td><td>'+p.pos+'<\/td><td>'+ctLink(p.tid)+'<\/td><td class="small">'+cfbCls(p, D-1)+'<\/td><td class="n"><b>'+p.grade.toFixed(2)+'<\/b><\/td><td class="small">'+(p.projRd<=7 ? 'Round '+p.projRd : 'Undrafted')+' · '+gradeLabel(p.grade)+'<\/td><td class="n">'+ovrBadge(p.col)+'<\/td><td class="n">'+(c.f40 ? c.f40.toFixed(2) : '—')+'<\/td><td class="n">'+(c.ras!=null ? rasBadge(c.ras) : '—')+'<\/td><td class="small">'+(p.drafted ? 'Rd '+p.drafted.round+' #'+p.drafted.pick+' '+tLink(p.drafted.tid) : cl.done ? '<span class="muted">Undrafted<\/span>' : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
+  var h = cfbMockHTML(D) + '<div class="card"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">'+D+' NFL Draft Big Board<\/h2><div class="small muted">'+cl.list.length+' prospects with combine invites · '+cl.under+' underclassmen'+(cl.base ? ' · college ratings matched to your '+cl.base+' imported draft picks' : '')+(cl.done ? ' · draft complete' : '')+'<\/div><\/div><div class="row"><select class="mini" data-cby="1">'+(cfbNextDraftYear() && !C.cls[cfbNextDraftYear()] ? '<option value="'+cfbNextDraftYear()+'">'+cfbNextDraftYear()+' (projected)<\/option>' : '')+Object.keys(C.cls).sort().reverse().map(function(y){ return '<option'+(+y===D?' selected':'')+'>'+y+'<\/option>'; }).join('')+'<\/select><select class="mini" data-cbpos="1"><option value="all">All positions<\/option>'+POS_LIST.map(function(p){ return '<option'+(p===pos?' selected':'')+'>'+p+'<\/option>'; }).join('')+'<\/select>'+(!cl.done && D===S.year && !S.live ? '<a class="btn primary" href="#draft">Run the draft →<\/a>' : '')+'<\/div><\/div>';
+  h += '<table><thead><tr><th class="nosort">Rank<\/th><th class="nosort">Prospect<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort">Class<\/th><th class="nosort n">Age<\/th><th class="nosort n">College rating<\/th><th class="nosort n">Grade<\/th><th class="nosort">Projection<\/th><th class="nosort n">40<\/th><th class="nosort n">RAS<\/th><th class="nosort">Result<\/th><\/tr><\/thead><tbody>'+list.map(function(p){ var c = p.combine||{}; return '<tr><td><b>'+p.rank+'<\/b><\/td><td><span class="pcell">'+cfbHead(p, 28)+cpLink(p)+'<\/span><\/td><td>'+p.pos+'<\/td><td>'+ctLink(p.tid)+'<\/td><td class="small">'+cfbCls(p, D-1)+'<\/td><td class="n">'+(18+p.yrs)+'<\/td><td class="n">'+ovrBadge(p.col)+'<\/td><td class="n"><b>'+p.grade.toFixed(2)+'<\/b><\/td><td class="small">'+(p.projRd<=7 ? 'Round '+p.projRd : 'Undrafted')+' · '+gradeLabel(p.grade)+'<\/td><td class="n">'+(c.f40 ? c.f40.toFixed(2) : '—')+'<\/td><td class="n">'+(c.ras!=null ? rasBadge(c.ras) : '—')+'<\/td><td class="small">'+(p.drafted ? 'Rd '+p.drafted.round+' #'+p.drafted.pick+' '+tLink(p.drafted.tid) : cl.done ? '<span class="muted">Undrafted<\/span>' : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
   return h;
 }
 function rasBadge(r){ var c = r >= 8 ? 'o90' : r >= 6.5 ? 'o80' : r >= 4.5 ? 'o70' : r >= 3 ? 'o60' : 'o50'; return '<span class="ovr '+c+'" title="Relative Athletic Score (0–10)">'+r.toFixed(1)+'<\/span>'; }
 function renderCfbCombine(){
-  var C = S.cfb, D = cfbBoardYear(); if(D==null) return '<div class="card empty">The combine happens after the college season.<\/div>';
+  var C = S.cfb, D = cfbBoardYear(); if(D!=null && !C.cls[D]){ var ks = Object.keys(C.cls).map(Number).sort(function(a,b){ return b-a; }); D = ks.length ? ks[0] : null; } if(D==null) return '<div class="card empty">The combine happens after the college season.<\/div>';
   var cl = C.cls[D], pos = UI.cbpos || 'all', key = UI.ccsort || 'f40';
   var asc = {f40:1, cone:1, shut:1}[key];
   var list = cl.list.filter(function(p){ return (pos==='all' || p.pos===pos) && p.combine && p.combine[key]!=null; }).sort(function(a,b){ return asc ? a.combine[key]-b.combine[key] : b.combine[key]-a.combine[key]; });
@@ -7163,68 +7208,170 @@ function renderCfbHistory(){
 function cfbView(p){ var tid = p.tid!=null ? p.tid : (p.cfb ? p.cfb.tid : null), v = Object.create(p); v.teamId = null; v.retired = false; v._jc = cfbHex(tid); v.num = p.cfb ? p.cfb.num : p.num; if(p.cfb){ v.age = 18 + (p.cfb.yrs||4) - 1; } return v; }
 function cfbHead(p, size){ return headshot(cfbView(p), size); }
 
-/* ---------- college player card ---------- */
+/* ---------- college player card (laid out like a pro player's card) ---------- */
+function cfbRecCell(y, tid){
+  var Z = S.cfb.seasons[y]; if(!Z || tid==null) return '';
+  var vis = cfbVis(y), r = cfbRecs(Z.games, vis || 17)[tid]; if(!r) return '';
+  var tags = [];
+  if(vis >= 17 && Z.champ===tid) tags.push('🏆');
+  else if(vis >= 13 && Z.cfp && Z.cfp.seeds.indexOf(tid)>=0) tags.push('<span class="small muted">CFP<\/span>');
+  if(vis >= 13 && Z.ccg && Z.ccg[cfbT(tid).conf]===tid) tags.push('<span class="small muted">'+esc(cfbT(tid).conf)+' champ<\/span>');
+  var fr = vis >= 17 && Z.polls[17] ? Z.polls[17].indexOf(tid) : -1;
+  return '<b>'+r.w+'–'+r.l+'<\/b>'+(fr>=0 ? ' <span class="small muted">#'+(fr+1)+'<\/span>' : '')+(tags.length ? ' '+tags.join(' ') : '');
+}
+function cAttrBars(p, ovr){
+  var keys = ATTRS[p.pos]||[], o = p.attrOff||{};
+  return '<div class="attrs">'+keys.map(function(k){ var v = Math.round(clamp(ovr + (o[k]||0), 25, 99)), c = v>=90?'#ffd36b':v>=80?'#5ff0aa':v>=70?'#9cc7ff':v>=60?'#c9d3e6':'#ff9aa9';
+    return '<div class="attr"><div class="attr-top"><span>'+ATTR_NAMES[k]+'<\/span><b>'+v+'<\/b><\/div><div class="attr-bar"><i style="width:'+v+'%;background:'+c+'"><\/i><\/div><\/div>'; }).join('')+'<\/div>';
+}
+function cfbSpans(c, ys){
+  var out = [];
+  ys.forEach(function(y){ var s = c.stats[y] || {}, tid = s.tid!=null ? s.tid : c.tid, last = out[out.length-1]; if(last && last.tid===tid) last.to = y; else out.push({tid:tid, from:y, to:y}); });
+  if(!out.length) out.push({tid:c.tid, from:null, to:null});
+  return out;
+}
+function cfbStory(p, c, ys, nfl){
+  var t0 = ys.length ? (c.stats[ys[0]]||{}).tid : c.tid, first = ys[0], bits = [];
+  bits.push('A '+c.stars+'-star recruit'+(c.recRank && c.recRank<=300 ? ' (No. '+c.recRank+' nationally)' : '')+' from '+esc(hometown(p))+', he signed with '+ctLink(t0!=null?t0:c.tid, true)+(first ? ' for the '+first+' season' : '')+'.');
+  if(c.rsY!=null) bits.push('He redshirted his first year.');
+  var st = ys.filter(function(y){ return (c.stats[y]||{}).role==='Starter'; });
+  if(st.length) bits.push('He became a starter in '+st[0]+(st.length>1 ? ' and started '+st.length+' seasons' : '')+'.');
+  (c.moves||[]).forEach(function(m){ bits.push('He entered the transfer portal and moved to '+ctLink(m.to, true)+' for '+m.y+'.'); });
+  var aa = (c.aw||[]).filter(function(a){ return /All-American/.test(a); }).length, hz = (c.aw||[]).filter(function(a){ return /Heisman/.test(a); });
+  if(hz.length) bits.push('He won the Heisman Trophy ('+hz.map(function(a){ return a.slice(0,4); }).join(', ')+').');
+  if(aa) bits.push('He was a '+(aa>1 ? aa+'-time ' : '')+'All-American.');
+  if(nfl) bits.push('He '+(c.under ? 'left early and ' : '')+'went in round '+p.round+' (No. '+p.pick+' overall) of the '+p.draftYear+' NFL Draft to the '+tLink(p.draftTeamId, true)+'.');
+  else if(p.drafted) bits.push('He went in round '+p.drafted.round+' (No. '+p.drafted.pick+') of the NFL Draft to the '+tLink(p.drafted.tid, true)+'.');
+  else if(p.declared) bits.push('He has declared for the '+p.declared+' NFL Draft'+(p.rank ? ' — No. '+p.rank+' on the Big Board' : '')+'.');
+  return bits.join(' ');
+}
+function cfbPlayStyle(p, ovr){
+  var keys = (ATTRS[p.pos]||[]).slice().sort(function(a,b){ return ((p.attrOff||{})[b]||0)-((p.attrOff||{})[a]||0); });
+  var big = /OT|OG|C|DL/.test(p.pos), good = keys.slice(0,2).map(function(k){ return big && k==='SPD' ? 'rare movement skills for his size' : ATTR_GOOD[k]; }), bad = keys.slice(-1).map(function(k){ return ATTR_BAD[k]; });
+  return (p.arch ? (/^[aeiou]/i.test(p.arch)?'An ':'A ')+esc(p.arch.toLowerCase())+' who brings ' : 'Brings ')+good.join(' and ')+'. '+(bad[0] ? 'Still working on it: '+bad[0]+'.' : '');
+}
 function openCollegePlayer(id){
   var p = cfbFind(id); if(!p) return;
   NEXT_MODAL_KEY = 'cp'+id;
-  var nfl = p.cfb ? p : null, c = nfl ? p.cfb : p, tid = c.tid, t = cfbT(tid);
-  var stats = c.stats || {}, ys = Object.keys(stats).map(Number).sort(function(a,b){ return a-b; });
-  var curY = cfbCurY(), live = S.live && S.cfb.seasons[S.live.y] && S.cfb.seasons[S.live.y].st && S.cfb.seasons[S.live.y].st[p.id];
-  if(live && ys.indexOf(S.live.y)<0) ys.push(S.live.y);
-  var view = cfbView(p), cls = nfl ? (c.under ? 'Declared as an underclassman' : 'Senior') : cfbCls(p);
-  var h = '<div class="row" style="gap:14px">'+headshot(view, 92)+'<div style="font-size:40px" title="College rating">'+ovrBadge(nfl ? c.ovr : p.ovr)+'<\/div><div><h2 style="font-size:24px">'+esc(p.name)+' <span class="badge" style="background:'+t.color+';color:#fff;border-color:'+t.color+'">'+esc(t.name)+'<\/span><\/h2><div class="muted">'+p.pos+' · '+ctLink(tid, true)+' · '+t.conf+' · '+esc(cls)+' · '+starsHtml(c.stars)+(c.recRank && c.recRank <= 300 ? ' <span class="small">No. '+c.recRank+' recruit<\/span>' : '')+'<\/div><div class="small muted" style="margin-top:4px">#'+(view.num)+' · '+htStr(p.ht)+', '+(p.wt)+' lbs · From '+esc(hometown(p))+'<\/div><\/div>'+
+  var nfl = p.cfb ? p : null, c = nfl ? p.cfb : p, tid = c.tid, t = cfbT(tid), stats = c.stats || {};
+  var ys = Object.keys(stats).map(Number).sort(function(a,b){ return a-b; });
+  var LZ = S.live && S.cfb.seasons[S.live.y], live = LZ && LZ.st && LZ.st[p.id] && ys.indexOf(S.live.y)<0;
+  var view = cfbView(p), curOvr = nfl ? c.ovr : p.ovr, age = nfl ? 18 + (c.yrs||4) : p.age;
+  var clsLbl = nfl ? (c.under ? 'Left as an underclassman' : 'Played out his eligibility') : cfbCls(p);
+  var h = '<div class="row" style="gap:14px">'+headshot(view, 92)+'<div style="text-align:center"><div style="font-size:40px">'+ovrBadge(curOvr)+'<\/div><div class="small muted">College<\/div><\/div><div><h2 style="font-size:24px">'+esc(p.name)+' <span class="badge" style="background:'+t.color+';color:#fff;border-color:'+t.color+'">'+esc(t.name)+'<\/span><\/h2><div class="muted">'+p.pos+' · '+ctLink(tid, true)+' · '+esc(t.conf)+' · '+esc(clsLbl)+' · Age '+age+' · '+starsHtml(c.stars)+'<\/div><\/div>'+
     '<div style="margin-left:auto;display:flex;gap:6px;align-items:center">'+(nfl ? '<button class="btn primary" data-player="'+p.id+'">🏈 NFL career →<\/button>' : '')+'<\/div><\/div>';
-  if(nfl) h += '<div class="okbox" style="margin-top:10px">Drafted in round '+p.round+' (#'+p.pick+' overall) by the '+tLink(p.draftTeamId, true)+' in '+p.draftYear+'.<\/div>';
-  else if(p.drafted) h += '<div class="okbox" style="margin-top:10px">Drafted round '+p.drafted.round+', #'+p.drafted.pick+' by the '+tLink(p.drafted.tid, true)+'.<\/div>';
-  else if(p.declared) h += '<div class="warnbox" style="margin-top:10px">Declared for the '+p.declared+' NFL Draft.<\/div>';
-  h += '<div class="profile withbody" style="margin-top:12px"><div class="bodyfig">'+playerSVG(view, true, 150)+'<div class="small muted" style="text-align:center">'+esc(t.name)+' uniform<\/div><\/div><div>';
-  h += '<div class="row" style="gap:6px;flex-wrap:wrap">'+archBadge(p)+' '+traitChips(p)+'<\/div>';
-  var aw = (c.aw||[]); if(aw.length) h += '<div style="margin-top:8px">'+aw.map(function(a){ return '<span class="badge gold">'+esc(a)+'<\/span>'; }).join(' ')+'<\/div>';
-  if(c.report) h += '<h3>Scouting report<\/h3><p>'+esc(c.report)+'<\/p>';
-  if(c.grade) h += '<div class="row" style="gap:16px"><div><div class="small muted">Prospect grade<\/div><b style="font-size:20px">'+c.grade.toFixed(2)+'<\/b> <span class="small">'+gradeLabel(c.grade)+'<\/span><\/div><div><div class="small muted">Big Board<\/div><b style="font-size:20px">#'+c.rank+'<\/b><\/div><div><div class="small muted">Projection<\/div><b>'+(c.projRd<=7 ? 'Round '+c.projRd : 'Undrafted')+'<\/b><\/div>'+(c.combine && c.combine.ras!=null ? '<div><div class="small muted">RAS<\/div>'+rasBadge(c.combine.ras)+'<\/div>' : '')+'<\/div>';
-  if(c.combine){ var cb = c.combine; h += '<h3>Combine<\/h3><div class="row" style="gap:14px;flex-wrap:wrap" class="small">'+[['40-yd', cb.f40 && cb.f40.toFixed(2)],['Vertical', cb.vert && cb.vert+'″'],['Broad', cb.broad && Math.floor(cb.broad/12)+'′'+(cb.broad%12)+'″'],['Bench', cb.bench && cb.bench+' reps'],['3-cone', cb.cone && cb.cone.toFixed(2)],['Shuttle', cb.shut && cb.shut.toFixed(2)]].map(function(x){ return '<div class="stat-tile tile"><div class="k">'+x[0]+'<\/div><div class="v">'+(x[1]||'DNP')+'<\/div><\/div>'; }).join('')+'<\/div>'; }
-  h += '<\/div><\/div>';
-  // stats by season
-  var grp = p.pos==='QB' ? ['att','cmp','pyds','ptd','int','ratt','ryds','rtd'] : p.pos==='RB' ? ['car','ryds','rtd','rec','recyds','rectd'] : (p.pos==='WR'||p.pos==='TE') ? ['tgt','rec','recyds','rectd'] : p.pos==='K' ? ['fgm','fga','xpm','xpa'] : p.pos==='P' ? ['punts'] : isOL(p.pos) ? ['ska'] : ['tkl','tfl','sck','int','pd','ff'];
-  if(p.pos==='QB'){ grp = ['cmp','att','pyds','ptd','int','ryds','rtd']; }
+  if(nfl) h += '<div class="okbox" style="margin-top:10px">🏈 Drafted round '+p.round+', pick '+p.pick+' in '+p.draftYear+' by the '+tLink(p.draftTeamId, true)+(p.retired ? ' · retired' : p.teamId!=null ? ' · now with the '+tLink(p.teamId, true)+' (rated '+p.ovr+')' : '')+'<\/div>';
+  else if(p.drafted) h += '<div class="okbox" style="margin-top:10px">🏈 Drafted round '+p.drafted.round+', pick '+p.drafted.pick+' by the '+tLink(p.drafted.tid, true)+'<\/div>';
+  else if(p.declared) h += '<div class="warnbox" style="margin-top:10px">🎓 Declared for the '+p.declared+' NFL Draft · Big Board #'+p.rank+' · grade '+p.grade.toFixed(2)+'<\/div>';
+  // profile, like the pro card
+  h += '<div class="profile withbody" style="margin-top:12px"><div class="bodyfig">'+playerSVG(view, true, 150)+'<div class="small muted" style="text-align:center">'+htStr(p.ht)+' · '+p.wt+' lbs<br>'+esc(t.name)+' uniform<\/div><\/div><div class="proftext"><div class="prof-meas"><span><b>#'+view.num+'<\/b><\/span><span>From '+esc(hometown(p))+'<\/span><span>'+htStr(p.ht)+'<\/span><span>'+p.wt+' lbs<\/span>'+(p.f40?'<span>'+p.f40.toFixed(2)+' forty<\/span>':'')+(p.comp?'<span>Pro comparison: <b>'+esc(p.comp)+'<\/b><\/span>':'')+'<\/div>'+
+    '<div class="traits">'+traitChips(p)+'<\/div><div class="prof-h">How he plays<\/div><p>'+(c.report ? esc(c.report) : cfbPlayStyle(p, curOvr))+'<\/p><div class="prof-h">His story so far<\/div><p>'+cfbStory(p, c, ys, nfl)+'<\/p><\/div><\/div>';
+  // tiles
+  var aw = c.aw || [], spans = cfbSpans(c, ys), cfpG = 0, titles = 0;
+  ys.forEach(function(y){ var Z = S.cfb.seasons[y], s = stats[y]; if(!Z || !s || !s.gp) return; Z.games.forEach(function(g){ if(g.kind==='cfp' && (g.h===s.tid || g.a===s.tid)) cfpG++; }); if(Z.champ===s.tid && Z.done) titles++; });
+  h += '<div class="stat-tiles" style="margin-top:12px">'+[['Seasons', ys.filter(function(y){ return (stats[y]||{}).gp; }).length + (live?1:0)],['Schools', spans.length],['Awards', aw.filter(function(a){ return !/All-American/.test(a); }).length],['All-American', aw.filter(function(a){ return /All-American/.test(a); }).length],['Playoff games', cfpG],['National titles', titles]].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>';
+  h += '<div class="kv" style="margin-top:12px"><span>Recruiting<\/span><span>'+starsHtml(c.stars)+' '+c.stars+'-star'+(c.recRank && c.recRank<=400 ? ' · No. '+c.recRank+' nationally' : '')+(ys.length ? ' · signed for '+ys[0] : '')+'<\/span>'+
+    '<span>School'+(spans.length>1?'s':'')+'<\/span><span>'+spans.map(function(sp){ return ctLink(sp.tid, true)+(sp.from ? ' <span class="small muted">'+sp.from+(sp.to!==sp.from?'–'+sp.to:'')+'<\/span>' : ''); }).join(' → ')+'<\/span>'+
+    '<span>Status<\/span><span>'+(nfl ? 'In the NFL since '+p.draftYear : p.drafted ? 'Drafted' : p.declared ? 'Declared for the draft' : esc(cfbCls(p))+(p.rsY!=null && p.rsY===cfbCurY() ? ' · redshirting' : '')+' · '+Math.max(0, 4-p.gp)+' season'+(4-p.gp===1?'':'s')+' of eligibility left')+'<\/span>'+
+    (nfl ? '<span>NFL Draft<\/span><span>'+p.draftYear+' · Round '+p.round+', Pick '+p.pick+' · '+tLink(p.draftTeamId, true)+(c.rank ? ' · Big Board #'+c.rank : '')+'<\/span>' : p.drafted ? '<span>NFL Draft<\/span><span>Round '+p.drafted.round+', Pick '+p.drafted.pick+' · '+tLink(p.drafted.tid, true)+'<\/span>' : '')+
+    (c.grade ? '<span>Prospect grade<\/span><span><b>'+c.grade.toFixed(2)+'<\/b> · '+gradeLabel(c.grade)+' · projected '+(c.projRd<=7 ? 'round '+c.projRd : 'undrafted')+'<\/span>' : '')+
+    '<span>College career<\/span><span>'+cfbStatSummary(p, cfbCareer(nfl ? {stats:stats} : p))+'<\/span><\/div>';
+  // type & attributes
+  var ad = archDef(p.pos, p.arch);
+  h += '<h3>Player type &amp; college attributes<\/h3><div class="row" style="gap:8px;margin-bottom:10px">'+archBadge(p)+'<span class="small muted">'+esc(ad.d||'')+'<\/span><\/div>'+cAttrBars(p, curOvr);
+  // schools path
+  h += '<h3>Schools<\/h3><div class="row" style="gap:6px">'+spans.map(function(sp,i){ return (i?'<span class="muted">→<\/span>':'')+'<span class="badge" style="font-size:12px;padding:4px 8px">'+ctLink(sp.tid, true)+(sp.from ? ' <span class="muted">'+sp.from+(sp.to!==sp.from?'–'+sp.to:'')+'<\/span>' : '')+'<\/span>'; }).join('')+(nfl ? '<span class="muted">→<\/span><span class="badge" style="font-size:12px;padding:4px 8px">🏈 '+tLink(p.draftTeamId, true)+' <span class="muted">'+p.draftYear+' draft<\/span><\/span>' : '')+'<\/div>';
+  // rating by season
+  h += '<h3>College rating by season<\/h3><div class="row">'+ys.map(function(y,i){ var s = stats[y], prev = i ? stats[ys[i-1]] : null, d = prev ? s.ovr - prev.ovr : null; return '<div class="tile" style="min-width:78px;text-align:center"><div class="k">'+y+' · '+esc(s.cls||'')+'<\/div><div class="v">'+s.ovr+'<\/div><div class="small">'+cfbT(s.tid).abbr+(d!=null && d ? ' <span class="delta '+(d>0?'up':'down')+'">'+(d>0?'+':'')+d+'<\/span>' : '')+'<\/div><\/div>'; }).join('')+(!nfl ? '<div class="tile" style="min-width:78px;text-align:center;border-color:var(--accent)"><div class="k">Now<\/div><div class="v">'+p.ovr+'<\/div><div class="small">'+cfbT(p.tid).abbr+'<\/div><\/div>' : '')+'<\/div>';
+  // stats by season, with the team record
+  var grp = p.pos==='QB' ? ['cmp','att','pyds','ptd','int','ryds','rtd'] : p.pos==='RB' ? ['car','ryds','rtd','rec','recyds','rectd'] : (p.pos==='WR'||p.pos==='TE') ? ['tgt','rec','recyds','rectd'] : p.pos==='K' ? ['fgm','fga','xpm','xpa'] : p.pos==='P' ? ['punts'] : isOL(p.pos) ? ['ska'] : ['tkl','tfl','sck','int','pd','ff'];
+  var rows = ys.slice(); if(live) rows.push(S.live.y);
   var tot = {};
-  h += '<h3>College stats<\/h3><div class="tablewrap"><table><thead><tr><th class="nosort">Season<\/th><th class="nosort">School<\/th><th class="nosort">Class<\/th><th class="nosort">Role<\/th><th class="nosort n">Rating<\/th><th class="nosort n">GP<\/th>'+grp.map(function(k){ return '<th class="nosort n">'+(CFB_LBL[k]||k)+'<\/th>'; }).join('')+(p.pos==='P'?'<th class="nosort n">Avg<\/th>':'')+'<th class="nosort">Team<\/th><\/tr><\/thead><tbody>';
-  ys.forEach(function(y){
+  h += '<h3>College stats by season<\/h3><div class="tablewrap"><table><thead><tr><th class="nosort">Season<\/th><th class="nosort">School<\/th><th class="nosort n" title="His team\'s record, final ranking and postseason">Team record<\/th><th class="nosort">Class<\/th><th class="nosort">Role<\/th><th class="nosort n">Rating<\/th><th class="nosort n">GP<\/th>'+grp.map(function(k){ return '<th class="nosort n">'+(CFB_LBL[k]||k)+'<\/th>'; }).join('')+(p.pos==='P'?'<th class="nosort n">Avg<\/th>':'')+'<\/tr><\/thead><tbody>';
+  rows.forEach(function(y){
     var s = stats[y] || (live && y===S.live.y ? cfbLineThrough(p, y, cfbVis(y)) : null); if(!s) return;
-    var Z = S.cfb.seasons[y], rec = Z ? cfbRecs(Z.games, y===curY ? cfbVis(y) : 17)[s.tid] : null, champ = Z && Z.champ===s.tid && cfbVis(y)>=17;
     grp.forEach(function(k){ if(s[k]) tot[k] = (tot[k]||0) + s[k]; });
-    h += '<tr><td>'+y+'<\/td><td>'+ctLink(s.tid)+'<\/td><td class="small">'+esc(s.cls||'')+'<\/td><td class="small">'+esc(s.role||'')+'<\/td><td class="n">'+ovrBadge(s.ovr)+'<\/td><td class="n">'+(s.gp||0)+'<\/td>'+grp.map(function(k){ return '<td class="n">'+(s[k]!=null ? fmtN(s[k]) : '')+'<\/td>'; }).join('')+(p.pos==='P'?'<td class="n">'+(s.pavg||'')+'<\/td>':'')+'<td class="small">'+(rec ? rec.w+'–'+rec.l : '')+(champ ? ' 🏆' : '')+'<\/td><\/tr>';
+    h += '<tr><td>'+y+(live && y===S.live.y ? ' <span class="small muted">so far<\/span>' : '')+'<\/td><td>'+ctLink(s.tid)+'<\/td><td class="n">'+cfbRecCell(y, s.tid)+'<\/td><td class="small">'+esc(s.cls||'')+'<\/td><td class="small">'+esc(s.role||'')+'<\/td><td class="n">'+ovrBadge(s.ovr)+'<\/td><td class="n">'+(s.gp||0)+'<\/td>'+grp.map(function(k){ return '<td class="n">'+(s[k]!=null ? fmtN(s[k]) : '')+'<\/td>'; }).join('')+(p.pos==='P'?'<td class="n">'+(s.pavg||'')+'<\/td>':'')+'<\/tr>';
   });
-  h += '<tr class="tot"><td colspan="6"><b>Career<\/b><\/td>'+grp.map(function(k){ return '<td class="n"><b>'+(tot[k]!=null ? fmtN(k==='sck'?half(tot[k]):tot[k]) : '')+'<\/b><\/td>'; }).join('')+(p.pos==='P'?'<td><\/td>':'')+'<td><\/td><\/tr><\/tbody><\/table><\/div>';
+  h += '<tr style="font-weight:700"><td>Career<\/td><td><\/td><td><\/td><td><\/td><td><\/td><td><\/td><td><\/td>'+grp.map(function(k){ return '<td class="n">'+(tot[k]!=null ? fmtN(k==='sck'?half(tot[k]):tot[k]) : '')+'<\/td>'; }).join('')+(p.pos==='P'?'<td><\/td>':'')+'<\/tr><\/tbody><\/table><\/div>';
+  h += cfbSeasonRecapsHTML(p, c);
   // game log for the latest season he played
-  var ly = ys.filter(function(y){ var s = stats[y] || (live && y===S.live.y); return s && (s.gp || s===true); }).pop();
+  var ly = rows.filter(function(y){ var s = stats[y]; return (s && s.gp) || (live && y===S.live.y); }).pop();
   if(ly!=null && S.cfb.seasons[ly] && S.cfb.seasons[ly].games){
     var full = stats[ly] && stats[ly].gp ? stats[ly] : S.cfb.seasons[ly].st && S.cfb.seasons[ly].st[p.id];
     if(full && full.gp){
       var vis = cfbVis(ly), log = cfbGameLog(p, ly, full).filter(function(x){ return x.g.w <= vis; });
-      if(log.length) h += '<h3>'+ly+' game log<\/h3><div class="tablewrap"><table class="compact"><thead><tr><th class="nosort">Week<\/th><th class="nosort">Opponent<\/th><th class="nosort">Result<\/th>'+grp.map(function(k){ return '<th class="nosort n">'+(CFB_LBL[k]||k)+'<\/th>'; }).join('')+'<\/tr><\/thead><tbody>'+log.map(function(x){ var g = x.g, home = g.h===full.tid, opp = home ? g.a : g.h, my = home ? g.hs : g.as, th = home ? g.as : g.hs; return '<tr><td class="small">'+(g.w<=12 ? g.w : esc(g.name))+'<\/td><td>'+(home?'vs ':'@ ')+ctLink(opp)+'<\/td><td class="small">'+(my>th?'W':'L')+' '+my+'–'+th+'<\/td>'+grp.map(function(k){ return '<td class="n">'+(x[k]!=null ? x[k] : '')+'<\/td>'; }).join('')+'<\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
+      if(log.length) h += '<h3>'+ly+' game log<\/h3><div class="tablewrap"><table class="compact"><thead><tr><th class="nosort">Week<\/th><th class="nosort">Opponent<\/th><th class="nosort">Result<\/th>'+grp.map(function(k){ return '<th class="nosort n">'+(CFB_LBL[k]||k)+'<\/th>'; }).join('')+'<\/tr><\/thead><tbody>'+log.map(function(x){ var g = x.g, home = g.h===full.tid, opp = home ? g.a : g.h, my = home ? g.hs : g.as, th = home ? g.as : g.hs; return '<tr><td class="small">'+(g.w<=12 ? g.w : esc(g.name))+'<\/td><td>'+(home||g.n?'vs ':'@ ')+ctLink(opp)+'<\/td><td class="small"><b class="'+(my>th?'win':'loss')+'">'+(my>th?'W':'L')+'<\/b> '+my+'–'+th+'<\/td>'+grp.map(function(k){ return '<td class="n">'+(x[k]!=null ? x[k] : '')+'<\/td>'; }).join('')+'<\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
     }
   }
-  if(c.moves && c.moves.length) h += '<p class="small muted">Transfer history: '+c.moves.map(function(m){ return m.y+': '+cfbT(m.from).abbr+' → '+cfbT(m.to).abbr; }).join(' · ')+'<\/p>';
+  // honors & moves
+  var hy = {}; aw.forEach(function(a){ var y = a.slice(0,4); (hy[y] = hy[y]||[]).push(a.slice(5)); });
+  var tx = []; if(ys.length) tx.push({y:ys[0], t:'Signed', txt:'Signed with '+ctLink((stats[ys[0]]||{}).tid!=null ? stats[ys[0]].tid : c.tid, true)+' as a '+c.stars+'-star recruit'});
+  if(c.rsY!=null) tx.push({y:c.rsY, t:'Redshirt', txt:'Redshirted'});
+  (c.moves||[]).forEach(function(m){ tx.push({y:m.y, t:'Transfer', txt:'Transferred from '+ctLink(m.from, true)+' to '+ctLink(m.to, true)}); });
+  if(nfl) tx.push({y:p.draftYear, t:'Draft', txt:'Drafted round '+p.round+', pick '+p.pick+' by the '+tLink(p.draftTeamId, true)});
+  else if(p.declared) tx.push({y:p.declared, t:'Declared', txt:'Declared for the NFL Draft'+(p.under ? ' as an underclassman' : '')});
+  h += '<div class="grid g2" style="margin-top:6px"><div><h3>Awards &amp; honors<\/h3>'+(aw.length ? '<table><tbody>'+Object.keys(hy).sort().reverse().map(function(y){ return '<tr><td>'+y+'<\/td><td style="white-space:normal">'+hy[y].map(function(a){ return '<span class="badge gold">'+esc(a)+'<\/span>'; }).join(' ')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>' : '<p class="muted small">None yet.<\/p>')+'<\/div>';
+  h += '<div><h3>Recruiting, transfers &amp; draft<\/h3><table><tbody>'+tx.sort(function(a,b){ return a.y-b.y; }).map(function(x){ return '<tr><td style="width:60px">'+x.y+'<\/td><td style="width:90px"><span class="badge">'+x.t+'<\/span><\/td><td style="white-space:normal">'+x.txt+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div><\/div>';
   openModal(h);
 }
 
-/* ---------- college team page ---------- */
-function openCollegeTeam(tid){
+/* ---------- college team page (tabs like an NFL team page) ---------- */
+var CT_TAB = {}, CT_YEAR = {};
+function cfbPostseason(Z, tid){
+  var out = [];
+  Z.games.forEach(function(g){ if(g.w < 13 || (g.h!==tid && g.a!==tid)) return; var my = g.h===tid ? g.hs : g.as, th = g.h===tid ? g.as : g.hs, opp = g.h===tid ? g.a : g.h; out.push((my>th?'Won':'Lost')+' '+esc(g.name)+' '+my+'–'+th+' vs '+ctLink(opp)); });
+  return out;
+}
+function openCollegeTeam(tid, tab){
+  if(tab) CT_TAB[tid] = tab; tab = CT_TAB[tid] || 'ov';
   NEXT_MODAL_KEY = 'ct'+tid;
   var C = S.cfb, t = cfbT(tid), Y = cfbCurY(), Z = C.seasons[Y], vis = cfbVis(Y), rk = cfbRankMap(Y, vis), rec = cfbRecs(Z.games, vis)[tid], pw = cfbPower(tid, Y);
-  var h = '<div class="teamhead" style="border-left:6px solid '+t.color+';padding-left:12px"><h2 style="font-size:26px">'+(rk[tid] ? '<span class="crank">'+rk[tid]+'<\/span> ' : '')+esc(t.name)+'<\/h2><div class="muted">'+t.conf+' · '+Y+': '+rec.w+'–'+rec.l+' · Prestige '+starsHtml(Math.max(1, Math.min(5, Math.round((t.prestige-30)/14))))+' · OFF '+ovrBadge(Math.round(pw.off))+' DEF '+ovrBadge(Math.round(pw.def))+'<\/div><\/div>';
-  var gs = Z.games.filter(function(g){ return (g.h===tid || g.a===tid) && (g.w <= 12 || g.w <= vis); }).sort(function(a,b){ return a.w-b.w; });
-  h += '<div class="grid g2" style="margin-top:12px"><div><h3>'+Y+' schedule<\/h3><table class="compact"><tbody>'+gs.map(function(g){ var home = g.h===tid, opp = home ? g.a : g.h, done = g.w <= vis, my = home ? g.hs : g.as, th = home ? g.as : g.hs; return '<tr><td class="small muted">'+(g.w<=12 ? 'Wk '+g.w : esc(g.name))+'<\/td><td>'+(g.n ? 'vs ' : home ? 'vs ' : '@ ')+ctLink(opp, false, rk[opp])+'<\/td><td class="small">'+(done ? '<b class="'+(my>th?'win':'loss')+'">'+(my>th?'W':'L')+'<\/b> '+my+'–'+th : '<span class="muted">—<\/span>')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
-  var hist = Object.keys(C.seasons).map(Number).filter(function(y){ return C.seasons[y].done; }).sort(function(a,b){ return b-a; });
-  h += '<h3>Recent seasons<\/h3><table class="compact"><tbody>'+hist.slice(0,10).map(function(y){ var Zy = C.seasons[y], r = cfbRecs(Zy.games, 17)[tid], fr = Zy.polls[17].indexOf(tid); return '<tr><td>'+y+'<\/td><td class="n">'+r.w+'–'+r.l+'<\/td><td class="small">'+(Zy.champ===tid ? '🏆 National champion' : Zy.cfp.seeds.indexOf(tid)>=0 ? 'CFP (seed '+(Zy.cfp.seeds.indexOf(tid)+1)+')' : Zy.ccg && Zy.ccg[t.conf]===tid ? t.conf+' champion' : '')+'<\/td><td class="small muted">'+(fr>=0 ? 'Final #'+(fr+1) : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
-  var pros = S.players.filter(function(p){ return p.cfb && p.cfb.tid===tid && !p.retired; }).sort(function(a,b){ return b.ovr-a.ovr; });
-  if(pros.length) h += '<h3>In the NFL now<\/h3><table class="compact"><tbody>'+pros.slice(0,15).map(function(p){ return '<tr><td>'+pLink(p)+'<\/td><td>'+p.pos+'<\/td><td>'+tLink(p.teamId)+'<\/td><td class="n">'+ovrBadge(p.ovr)+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
-  h += '<\/div><div><h3>Roster<\/h3><table class="compact"><thead><tr><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">Class<\/th><th class="nosort">Recruit<\/th><th class="nosort n">Rating<\/th><\/tr><\/thead><tbody>';
-  var d = pw.d, starters = {};
-  POS_LIST.forEach(function(pos){ d[pos].slice(0, SLOTS[pos]||1).forEach(function(p){ starters[p.id]=1; }); });
-  POS_LIST.forEach(function(pos){ cfbRoster(tid).filter(function(p){ return p.pos===pos; }).sort(function(a,b){ return b.ovr-a.ovr; }).forEach(function(p){ h += '<tr><td><span class="pcell">'+cfbHead(p, 24)+cpLink(p)+(starters[p.id] ? ' <span class="badge green">Starter<\/span>' : p.rsY===Y ? ' <span class="badge">Redshirt<\/span>' : '')+'<\/span><\/td><td>'+pos+'<\/td><td class="small">'+cfbCls(p)+'<\/td><td>'+starsHtml(p.stars)+'<\/td><td class="n">'+ovrBadge(p.ovr)+'<\/td><\/tr>'; }); });
-  h += '<\/tbody><\/table><\/div><\/div>';
+  var titles = C.hist.filter(function(x){ return x.champ===tid; }).length;
+  var h = '<div class="teamhead" style="border-left:6px solid '+t.color+';padding-left:12px"><h2 style="font-size:26px">'+(rk[tid] ? '<span class="crank">'+rk[tid]+'<\/span> ' : '')+esc(t.name)+'<\/h2><div class="muted">'+esc(t.conf)+(t.div ? ' ('+t.div+')' : '')+' · '+Y+': '+rec.w+'–'+rec.l+' · Prestige '+starsHtml(Math.max(1, Math.min(5, Math.round((t.prestige-30)/14))))+' · OFF '+ovrBadge(Math.round(pw.off))+' DEF '+ovrBadge(Math.round(pw.def))+(titles ? ' · 🏆 '+titles+' national title'+(titles>1?'s':'') : '')+'<\/div><\/div>';
+  h += '<div class="ttabs">'+[['ov','🏈 This season'],['seasons','📅 Past seasons'],['draft','🎓 NFL Draft'],['hist','📜 Program history']].map(function(x){ return '<button data-cttab="'+tid+'|'+x[0]+'" class="'+(tab===x[0]?'on':'')+'">'+x[1]+'<\/button>'; }).join('')+'<\/div>';
+  var pool = cfbPool();
+  if(tab==='ov'){
+    h += cfbLineupSection(tid, null);
+    var gs = Z.games.filter(function(g){ return (g.h===tid || g.a===tid) && (g.w <= 12 || g.w <= vis); }).sort(function(a,b){ return a.w-b.w; });
+    h += '<div class="grid g2" style="margin-top:12px"><div><h3>'+Y+' schedule<\/h3><table class="compact"><tbody>'+gs.map(function(g){ var home = g.h===tid, opp = home ? g.a : g.h, done = g.w <= vis, my = home ? g.hs : g.as, th = home ? g.as : g.hs; return '<tr><td class="small muted">'+(g.w<=12 ? 'Wk '+g.w : esc(g.name))+'<\/td><td>'+(g.n || home ? 'vs ' : '@ ')+ctLink(opp, false, rk[opp])+'<\/td><td class="small">'+(done ? '<b class="'+(my>th?'win':'loss')+'">'+(my>th?'W':'L')+'<\/b> '+my+'–'+th : '<span class="muted">—<\/span>')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
+    h += cfbTeamPortalHTML(tid);
+    h += '<\/div><div><h3>Roster<\/h3><table class="compact"><thead><tr><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">Class<\/th><th class="nosort n">Age<\/th><th class="nosort">Recruit<\/th><th class="nosort n">Rating<\/th><\/tr><\/thead><tbody>';
+    var d = pw.d, starters = {};
+    POS_LIST.forEach(function(pos){ d[pos].slice(0, SLOTS[pos]||1).forEach(function(p){ starters[p.id]=1; }); });
+    POS_LIST.forEach(function(pos){ cfbRoster(tid).filter(function(p){ return p.pos===pos; }).sort(function(a,b){ return b.ovr-a.ovr; }).forEach(function(p){ h += '<tr><td><span class="pcell">'+cfbHead(p, 24)+cpLink(p)+(starters[p.id] ? ' <span class="badge green">Starter<\/span>' : p.rsY===Y ? ' <span class="badge">Redshirt<\/span>' : '')+'<\/span><\/td><td>'+pos+'<\/td><td class="small">'+cfbCls(p)+'<\/td><td class="n">'+p.age+'<\/td><td>'+starsHtml(p.stars)+'<\/td><td class="n">'+ovrBadge(p.ovr)+'<\/td><\/tr>'; }); });
+    h += '<\/tbody><\/table><\/div><\/div>';
+  } else if(tab==='seasons'){
+    var ys = Object.keys(C.seasons).map(Number).filter(function(y){ return C.seasons[y].done || (S.live && S.live.y===y); }).sort(function(a,b){ return b-a; });
+    var y = CT_YEAR[tid] && ys.indexOf(CT_YEAR[tid])>=0 ? CT_YEAR[tid] : ys[0], Zy = C.seasons[y], vy = cfbVis(y), ry = cfbRecs(Zy.games, vy)[tid], rky = cfbRankMap(y, vy);
+    h += '<div class="row" style="justify-content:space-between;margin-top:10px"><h3 style="margin:0">'+y+' season<\/h3><select class="mini" data-ctyear="'+tid+'">'+ys.map(function(x){ return '<option value="'+x+'"'+(x===y?' selected':'')+'>'+x+'<\/option>'; }).join('')+'<\/select><\/div>';
+    var post = cfbPostseason(Zy, tid).filter(function(){ return true; });
+    h += '<div class="stat-tiles" style="margin-top:10px">'+[['Record', ry.w+'–'+ry.l],['Conference', t.conf==='FBS Independents' ? '—' : ry.cw+'–'+ry.cl],['Final rank', vy>=17 && Zy.polls[17].indexOf(tid)>=0 ? '#'+(Zy.polls[17].indexOf(tid)+1) : rky[tid] ? '#'+rky[tid] : 'NR'],['Points for', ry.pf],['Points against', ry.pa]].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>';
+    h += cfbLineupSection(tid, y);
+    if(post.length) h += '<p>'+post.join('<br>')+(Zy.champ===tid && vy>=17 ? '<br>🏆 <b>National champions<\/b>' : '')+'<\/p>';
+    var gsy = Zy.games.filter(function(g){ return (g.h===tid || g.a===tid) && g.w <= vy; }).sort(function(a,b){ return a.w-b.w; });
+    var roster = pool.filter(function(p){ var s = cfbSeasonLine(p, y); return s && s.tid===tid; }).map(function(p){ return {p:p, s:cfbSeasonLine(p, y)}; }), seenR = {};
+    roster.forEach(function(x){ seenR[x.p.id] = 1; });
+    ((Zy.ros||{})[tid]||[]).forEach(function(r){ if(!seenR[r[0]]) roster.push({p:cfbGhost(r, tid), s:{ovr:r[3], role:r[4]?'Starter':'Backup', cls:r[5], gp:1, tid:tid}}); });
+    function lead(k, lbl){ var l = roster.filter(function(x){ return x.s[k]; }).sort(function(a,b){ return b.s[k]-a.s[k]; })[0]; return l ? '<tr><td class="small muted">'+lbl+'<\/td><td>'+cpLink(l.p)+'<\/td><td class="n">'+fmtN(l.s[k])+'<\/td><\/tr>' : ''; }
+    h += '<div class="grid g2" style="margin-top:10px"><div><h3>Results<\/h3><table class="compact"><tbody>'+gsy.map(function(g){ var home = g.h===tid, opp = home ? g.a : g.h, my = home ? g.hs : g.as, th = home ? g.as : g.hs; return '<tr><td class="small muted">'+(g.w<=12 ? 'Wk '+g.w : esc(g.name))+'<\/td><td>'+(g.n || home ? 'vs ' : '@ ')+ctLink(opp)+'<\/td><td class="small"><b class="'+(my>th?'win':'loss')+'">'+(my>th?'W':'L')+'<\/b> '+my+'–'+th+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
+    h += '<h3>Team leaders<\/h3><table class="compact"><tbody>'+lead('pyds','Passing yds')+lead('ryds','Rushing yds')+lead('recyds','Receiving yds')+lead('tkl','Tackles')+lead('sck','Sacks')+lead('int','Interceptions')+'<\/tbody><\/table><\/div>';
+    roster.sort(function(a,b){ return POS_LIST.indexOf(a.p.pos)-POS_LIST.indexOf(b.p.pos) || (a.s.role==='Starter'?0:1)-(b.s.role==='Starter'?0:1) || b.s.ovr-a.s.ovr; });
+    h += '<div><h3>'+y+' roster<\/h3><table class="compact"><thead><tr><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">Class<\/th><th class="nosort n">Rating<\/th><th class="nosort">Season<\/th><th class="nosort">NFL<\/th><\/tr><\/thead><tbody>'+roster.filter(function(x){ return x.s.gp; }).map(function(x){ return '<tr><td><span class="pcell">'+cfbHead(x.p, 22)+cpLink(x.p)+(x.s.role==='Starter' ? ' <span class="badge green">Starter<\/span>' : '')+'<\/span><\/td><td>'+x.p.pos+'<\/td><td class="small">'+esc(x.s.cls||'')+'<\/td><td class="n">'+ovrBadge(x.s.ovr)+'<\/td><td class="small">'+(x.p._ghost ? '<span class="muted">Left school undrafted<\/span>' : cfbStatSummary(x.p, x.s))+'<\/td><td>'+nflTag(x.p)+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><p class="small muted">🏈 = drafted into the NFL, with his current NFL rating (peak if retired).<\/p><\/div><\/div>';
+  } else if(tab==='draft'){
+    var picks = S.players.filter(function(p){ return p.cfb && p.cfb.tid===tid; }).sort(function(a,b){ return b.draftYear-a.draftYear || a.pick-b.pick; });
+    var byY = {}; picks.forEach(function(p){ byY[p.draftYear] = (byY[p.draftYear]||0)+1; });
+    var r1 = picks.filter(function(p){ return p.round===1; }).length, active = picks.filter(function(p){ return !p.retired; }).length;
+    h += '<div class="stat-tiles" style="margin-top:10px">'+[['Players drafted', picks.length],['First-rounders', r1],['Active in the NFL', active],['Best class', Object.keys(byY).length ? Object.keys(byY).sort(function(a,b){ return byY[b]-byY[a]; })[0]+' ('+Math.max.apply(null, Object.keys(byY).map(function(k){ return byY[k]; }))+')' : '—']].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>';
+    h += picks.length ? '<table style="margin-top:10px"><thead><tr><th class="nosort">Draft<\/th><th class="nosort">Pick<\/th><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">Drafted by<\/th><th class="nosort">Now<\/th><th class="nosort n">NFL rating<\/th><\/tr><\/thead><tbody>'+picks.map(function(p){ return '<tr><td>'+p.draftYear+'<\/td><td class="small">Rd '+p.round+' · #'+p.pick+'<\/td><td><span class="pcell">'+headshot(p, 24)+pLink(p)+'<\/span> <button class="btn small" data-cp="'+p.id+'">🎓<\/button><\/td><td>'+p.pos+'<\/td><td>'+tLink(p.draftTeamId)+'<\/td><td class="small">'+(p.retired ? 'Retired' : p.teamId!=null ? tLink(p.teamId) : 'Free agent')+'<\/td><td class="n">'+ovrBadge(p.retired ? peakRating(p) : p.ovr)+(p.retired ? ' <span class="small muted">peak<\/span>' : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>' : '<p class="muted" style="margin-top:10px">No players drafted from '+esc(t.name)+' yet in this league.<\/p>';
+  } else {
+    var hy = Object.keys(C.seasons).map(Number).filter(function(y){ return C.seasons[y].done; }).sort(function(a,b){ return b-a; });
+    var confT = hy.filter(function(y){ var Zh = C.seasons[y]; return Zh.ccg && Zh.ccg[t.conf]===tid; }).length, cfpN = hy.filter(function(y){ return C.seasons[y].cfp.seeds.indexOf(tid)>=0; }).length;
+    var heis = C.hist.filter(function(x){ return x.heis && x.heis.tid===tid; });
+    h += '<div class="stat-tiles" style="margin-top:10px">'+[['National titles', titles],['Conference titles', confT],['Playoff trips', cfpN],['Heisman winners', heis.length]].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>';
+    h += '<table style="margin-top:10px"><thead><tr><th class="nosort">Season<\/th><th class="nosort n">Record<\/th><th class="nosort n">Conf<\/th><th class="nosort n">Final rank<\/th><th class="nosort">Postseason<\/th><th class="nosort">Honors<\/th><\/tr><\/thead><tbody>'+hy.map(function(y){ var Zh = C.seasons[y], r = cfbRecs(Zh.games, 17)[tid], fr = Zh.polls[17].indexOf(tid), post = cfbPostseason(Zh, tid), hz = C.hist.filter(function(x){ return x.y===y && x.heis && x.heis.tid===tid; })[0];
+      return '<tr style="cursor:pointer" data-cttab="'+tid+'|seasons|'+y+'"><td>'+y+'<\/td><td class="n"><b>'+r.w+'–'+r.l+'<\/b><\/td><td class="n">'+(t.conf==='FBS Independents' ? '—' : r.cw+'–'+r.cl)+'<\/td><td class="n">'+(fr>=0 ? '#'+(fr+1) : '')+'<\/td><td class="small">'+(Zh.champ===tid ? '🏆 <b>National champions<\/b>' : post.length ? post[post.length-1] : '<span class="muted">No bowl<\/span>')+'<\/td><td class="small">'+(hz ? '🏅 Heisman: '+esc(hz.heis.name) : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>';
+  }
   openModal(h);
 }
 
@@ -7255,14 +7402,12 @@ function renderDraftRoom(){
     h += '<div class="row" style="justify-content:space-between;gap:14px;align-items:center"><div><h2 style="margin:0">The '+Y+' draft is complete<\/h2><div class="small muted">'+n+' picks. Make it official to add the rookies to their teams and see every team\'s draft grade.<\/div><\/div><div class="row"><button class="btn" data-act="drtable">'+(UI.drTable?'Hide':'Review &amp; edit')+' all picks<\/button><button class="btn primary" data-act="commit">Make it official<\/button><\/div><\/div>';
   }
   h += '<\/div>';
-  if(last){
-    var g = drGrade(last), p = g ? g.p : null;
-    h += '<div class="card droom-spot" style="margin-top:12px;border-top:4px solid '+(TEAM_COLOR[teamById(last.teamId).abbr]||'#555')+'"><div class="row" style="gap:16px;align-items:center">'+(p ? cfbHead(p, 96) : '')+'<div style="flex:1;min-width:220px"><div class="small muted">PICK '+last.pick+' · '+esc(teamById(last.teamId).city+' '+teamById(last.teamId).name).toUpperCase()+'<\/div><div class="spot-name">'+(p ? cpLink(p) : esc(last.name))+'<\/div><div class="muted">'+last.pos+' · '+esc(last.college||'')+(p ? ' · '+cfbCls(p, Y-1)+' · prospect grade '+p.grade.toFixed(2)+' ('+gradeLabel(p.grade)+')' : '')+'<\/div>'+(g ? '<div style="margin-top:6px">'+drGradeBadge(g)+' <span class="small">'+g.note+'<\/span><\/div>' : '')+(p && p.report ? '<p class="small" style="margin:8px 0 0">'+esc(p.report.split('. ').slice(0,2).join('. '))+'.<\/p>' : '')+'<\/div>'+(p && p.combine ? '<div class="spot-stats">'+[['40', p.combine.f40 && p.combine.f40.toFixed(2)],['RAS', p.combine.ras!=null ? p.combine.ras.toFixed(1) : null],['College', p.col]].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+(x[1]!=null?x[1]:'—')+'<\/div><\/div>'; }).join('')+'<\/div>' : '')+'<\/div><\/div>';
-  }
+  var selI = UI.drSel!=null && UI.drSel < k ? UI.drSel : k-1;
+  if(selI >= 0) h += drAnalysisHTML(rows, selI);
   var taken = {}; rows.slice(0,k).forEach(function(r){ if(r.cfbId!=null) taken[r.cfbId]=1; });
   var avail = S.cfb && S.cfb.cls[Y] ? S.cfb.cls[Y].list.filter(function(p){ return !taken[p.id]; }).sort(function(a,b){ return a.rank-b.rank; }).slice(0,20) : [];
-  h += '<div class="grid g2" style="margin-top:12px"><div class="card"><h2>Picks<\/h2><div class="drlog"><table class="compact"><tbody>'+rows.slice(0,k).reverse().map(function(r){ var g = drGrade(r); return '<tr><td class="muted">'+r.pick+'<\/td><td>'+tLink(r.teamId)+'<\/td><td>'+(r.cfbId!=null ? cpLink(UI.drMap[r.cfbId]||{id:r.cfbId,name:r.name}) : esc(r.name))+'<\/td><td>'+r.pos+'<\/td><td class="small muted">'+esc(r.college||'')+'<\/td><td class="n small">'+(g ? '#'+g.p.rank : '')+'<\/td><td>'+drGradeBadge(g)+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>'+(k ? '' : '<div class="muted small">No picks yet.<\/div>')+'<\/div><\/div>';
-  h += '<div class="card"><h2>Best available<\/h2><table class="compact"><thead><tr><th class="nosort">Board<\/th><th class="nosort">Prospect<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort n">Grade<\/th><th class="nosort n">RAS<\/th><\/tr><\/thead><tbody>'+avail.map(function(p){ var need = next && (UI.drNeeds[next.teamId]||[]).indexOf(p.pos)>=0; return '<tr'+(need?' class="needrow"':'')+'><td class="muted">'+p.rank+'<\/td><td><span class="pcell">'+cfbHead(p, 24)+cpLink(p)+'<\/span><\/td><td>'+p.pos+(need?' <span class="badge green">Need<\/span>':'')+'<\/td><td>'+ctLink(p.tid)+'<\/td><td class="n">'+p.grade.toFixed(2)+'<\/td><td class="n">'+(p.combine && p.combine.ras!=null ? rasBadge(p.combine.ras) : '—')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div><\/div>';
+  h += '<div class="grid g2" style="margin-top:12px"><div class="card"><h2>Picks<\/h2><div class="drlog"><table class="compact"><tbody>'+rows.slice(0,k).reverse().map(function(r){ var g = drGrade(r); return '<tr class="drrow'+(rows.indexOf(r)===(UI.drSel!=null && UI.drSel<k ? UI.drSel : k-1)?' sel':'')+'" data-drsel="'+rows.indexOf(r)+'" title="See the full pick analysis"><td class="muted">'+r.pick+'<\/td><td>'+tLink(r.teamId)+'<\/td><td>'+(r.cfbId!=null ? cpLink(UI.drMap[r.cfbId]||{id:r.cfbId,name:r.name}) : esc(r.name))+'<\/td><td>'+r.pos+'<\/td><td class="small muted">'+esc(r.college||'')+'<\/td><td class="n small">'+(g ? '#'+g.p.rank : '')+'<\/td><td>'+drGradeBadge(g)+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>'+(k ? '' : '<div class="muted small">No picks yet.<\/div>')+'<\/div><\/div>';
+  h += '<div class="card"><h2>Best available<\/h2><table class="compact"><thead><tr><th class="nosort">Board<\/th><th class="nosort">Prospect<\/th><th class="nosort">Pos<\/th><th class="nosort">School<\/th><th class="nosort n">Age<\/th><th class="nosort n">College<\/th><th class="nosort n">Grade<\/th><th class="nosort n">RAS<\/th><\/tr><\/thead><tbody>'+avail.map(function(p){ var need = next && (UI.drNeeds[next.teamId]||[]).indexOf(p.pos)>=0; return '<tr'+(need?' class="needrow"':'')+'><td class="muted">'+p.rank+'<\/td><td><span class="pcell">'+cfbHead(p, 24)+cpLink(p)+'<\/span><\/td><td>'+p.pos+(need?' <span class="badge green">Need<\/span>':'')+'<\/td><td>'+ctLink(p.tid)+'<\/td><td class="n">'+(18+p.yrs)+'<\/td><td class="n">'+ovrBadge(p.col)+'<\/td><td class="n">'+p.grade.toFixed(2)+'<\/td><td class="n">'+(p.combine && p.combine.ras!=null ? rasBadge(p.combine.ras) : '—')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div><\/div>';
   return h;
 }
 function drAdvance(n){
@@ -7286,7 +7431,336 @@ function cfbMock(D){
 function cfbMockHTML(D){
   var m = cfbMock(D); if(!m) return '';
   var byId = {}; S.cfb.cls[D].list.forEach(function(p){ byId[p.id] = p; });
-  return '<div class="card" style="margin-bottom:14px"><h2>'+D+' mock draft — Round 1<\/h2><p class="small muted" style="margin-top:-4px">A projection from the Big Board and each team\'s needs. The real draft will have surprises.<\/p><div class="mockgrid">'+m.map(function(x){ var p = byId[x.id]; return '<div class="mockpick"><span class="mp-n">'+x.pick+'<\/span>'+tLink(x.tid)+' '+cfbHead(p, 26)+'<span>'+cpLink(p)+'<div class="small muted">'+p.pos+' · '+esc(cfbT(p.tid).name)+' · #'+p.rank+'<\/div><\/span><\/div>'; }).join('')+'<\/div><\/div>';
+  return '<div class="card" style="margin-bottom:14px"><h2>'+D+' mock draft — Round 1<\/h2><p class="small muted" style="margin-top:-4px">A projection from the Big Board and each team\'s needs. The real draft will have surprises.<\/p><div class="mockgrid">'+m.map(function(x){ var p = byId[x.id]; return '<div class="mockpick"><span class="mp-n">'+x.pick+'<\/span>'+tLink(x.tid)+' '+cfbHead(p, 26)+'<span>'+cpLink(p)+'<div class="small muted">'+p.pos+' · '+esc(cfbT(p.tid).name)+' · '+(18+p.yrs)+' yrs · '+p.col+' college · #'+p.rank+'<\/div><\/span><\/div>'; }).join('')+'<\/div><\/div>';
+}
+
+
+/* ---------- the transfer portal ---------- */
+var PORTAL_PTS = {5:40, 4:22, 3:10, 2:3};
+function cfbPortal(Y){
+  var C = S.cfb, NY = Y+1, D = {}, recs = C.seasons[Y] && C.seasons[Y].rec;
+  C.teams.forEach(function(t){ D[t.id] = cfbDepth(t.id, null); });
+  // who enters: playing time first, then moving up a level, then fresh starts
+  var ent = [];
+  C.players.forEach(function(p){
+    var t = C.teams[p.tid]; if(/Army|Navy|Air Force/.test(t.name) || p.recY===NY) return;
+    var d = D[p.tid][p.pos], rk = d.indexOf(p), n = SLOTS[p.pos]||1, starter = rk < n, pr;
+    if(!starter){
+      var gap = (d[n-1] ? d[n-1].ovr : 0) - p.ovr;
+      pr = rk >= n+1 ? .2 : .1;
+      if(gap <= 3) pr += .15;                                   // good enough to start somewhere
+      if(d[n-1] && d[n-1].yrs <= p.yrs) pr += .07;              // the starter ahead of him isn't leaving soon
+      if(p.yrs >= 3) pr += .1;                                  // running out of time
+      if(p.ovr < 55) pr += .1;                                  // buried for good
+      if(p.yrs===2 && p.rsY!=null) pr *= .7;
+    } else {
+      var r = recs ? recs[t.id] : null;
+      pr = !cfbIsP4(t) && p.ovr >= 76 ? .22 + (p.ovr-76)*.035 : .035 + (r && r.w <= 4 ? .05 : 0);
+    }
+    if(p.pos==='K'||p.pos==='P') pr *= .5;
+    if(rnd() < Math.min(.8, pr*1.8)) ent.push(p);
+  });
+  var cnt = {}; C.teams.forEach(function(t){ cnt[t.id] = {}; POS_LIST.forEach(function(x){ cnt[t.id][x] = D[t.id][x].length; }); });
+  ent.forEach(function(p){ var d = D[p.tid][p.pos]; d.splice(d.indexOf(p),1); cnt[p.tid][p.pos]--; p._st = p.ovr >= 86 ? 5 : p.ovr >= 78 ? 4 : p.ovr >= 66 ? 3 : 2; });
+  ent.sort(function(a,b){ return b.ovr - a.ovr; });
+  var log = [];
+  ent.forEach(function(p){
+    var from = p.tid, n = SLOTS[p.pos]||1, best = null, bs = -1e9;
+    C.teams.forEach(function(t){
+      if(t.id===from) return;
+      var d = D[t.id][p.pos], weakest = d[n-1];
+      if(cnt[t.id][p.pos] >= CFB_POS_N[p.pos] + 1) return;     // no scholarship at that spot
+      var start = !weakest || p.ovr > weakest.ovr + 1, fit = p.ovr - (40 + t.prestige*.45);
+      var sc = (start ? 9 : (p.ovr - (weakest ? weakest.ovr : 0))*.6) + Math.min(0, fit)*.8 + (t.prestige-55)*(p.ovr >= 80 ? .42 : p.ovr >= 72 ? .2 : .04) + N(0,3);
+      if(sc > bs){ bs = sc; best = t; }
+    });
+    var landed = best && (bs > 9 || (bs > 3 && rnd() < .45) || rnd() < .05);
+    log.push({id:p.id, name:p.name, pos:p.pos, from:from, to:landed ? best.id : null, ovr:p.ovr, stars:p._st, cls:cfbCls(p), yrs:p.yrs});
+    if(landed){
+      p.tid = best.id; D[best.id][p.pos].push(p); D[best.id][p.pos].sort(function(a,b){ return b.ovr-a.ovr; }); cnt[best.id][p.pos]++;
+      (p.moves = p.moves||[]).push({y:NY, from:from, to:best.id});
+    } else p._gone = true;
+    delete p._st;
+  });
+  C.players = C.players.filter(function(p){ return !p._gone; });
+  C.portal = C.portal || {}; C.portal[NY] = log;
+  var landedN = log.filter(function(x){ return x.to!=null; }).length;
+  cfbNews(NY, '🔀 The transfer portal closed: '+log.length+' players entered, '+landedN+' found new FBS homes and '+(log.length-landedN)+' left for the FCS or ended their careers.');
+  log.filter(function(x){ return x.to!=null && x.stars>=4; }).slice(0,6).forEach(function(x){ var q = cfbFind(x.id); cfbNews(NY, '🔀 '+'★'.repeat(x.stars)+' transfer '+(q ? cpLink(q) : esc(x.name))+' ('+x.pos+', '+x.ovr+') left '+ctLink(x.from)+' for '+ctLink(x.to)+'.'); });
+}
+function cfbPortalTeams(log){
+  var T = {}; function g(id){ return T[id] = T[id] || {tid:id, inN:0, outN:0, inP:0, outP:0, best:null}; }
+  log.forEach(function(x){ var o = g(x.from); o.outN++; o.outP += PORTAL_PTS[x.stars]; if(x.to!=null){ var t = g(x.to); t.inN++; t.inP += PORTAL_PTS[x.stars]; if(!t.best || x.ovr > t.best.ovr) t.best = x; } });
+  return Object.keys(T).map(function(k){ return T[k]; }).sort(function(a,b){ return b.inP - a.inP; });
+}
+function renderCfbPortal(){
+  var C = S.cfb, ys = Object.keys(C.portal||{}).map(Number).sort(function(a,b){ return b-a; });
+  if(!ys.length) return '<div class="card empty">The transfer portal opens after the college season.<\/div>';
+  var Y = UI.cpy && C.portal[UI.cpy] ? +UI.cpy : ys[0], log = C.portal[Y], pos = UI.cppos || 'all', st = UI.cpst || 'all';
+  var landed = log.filter(function(x){ return x.to!=null; }), byS = {}; log.forEach(function(x){ byS[x.stars] = (byS[x.stars]||0)+1; });
+  var up = landed.filter(function(x){ return !cfbIsP4(cfbT(x.from)) && cfbIsP4(cfbT(x.to)); }).length;
+  var h = '<div class="card"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">'+Y+' transfer portal<\/h2><div class="small muted">Opens after the '+(Y-1)+' season, before signing day<\/div><\/div><div class="row"><select class="mini" data-cpy="1">'+ys.map(function(y){ return '<option'+(y===Y?' selected':'')+'>'+y+'<\/option>'; }).join('')+'<\/select><select class="mini" data-cppos="1"><option value="all">All positions<\/option>'+POS_LIST.map(function(p){ return '<option'+(p===pos?' selected':'')+'>'+p+'<\/option>'; }).join('')+'<\/select><select class="mini" data-cpst="1">'+[['all','Everyone'],['landed','Committed'],['gone','Left FBS']].map(function(o){ return '<option value="'+o[0]+'"'+(o[0]===st?' selected':'')+'>'+o[1]+'<\/option>'; }).join('')+'<\/select><\/div><\/div>';
+  h += '<div class="row" style="gap:10px;margin:12px 0;flex-wrap:wrap">'+[['Entered', log.length],['Found FBS homes', landed.length+' ('+Math.round(landed.length/Math.max(1,log.length)*100)+'%)'],['Moved up to the Power Four', up],['5★ / 4★ / 3★', (byS[5]||0)+' / '+(byS[4]||0)+' / '+(byS[3]||0)]].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>';
+  var list = log.filter(function(x){ return (pos==='all' || x.pos===pos) && (st==='all' || (st==='landed' ? x.to!=null : x.to==null)); });
+  h += '<div class="grid g2"><div><h3 style="margin-top:0">Top transfers<\/h3><table class="compact"><thead><tr><th class="nosort">Player<\/th><th class="nosort">Pos<\/th><th class="nosort">Class<\/th><th class="nosort">Portal<\/th><th class="nosort n">Rating<\/th><th class="nosort">From<\/th><th class="nosort">To<\/th><\/tr><\/thead><tbody>'+list.slice(0,150).map(function(x){ var q = cfbFind(x.id); return '<tr><td>'+(q ? '<span class="pcell">'+cfbHead(q, 24)+cpLink(q)+'<\/span>' : esc(x.name))+'<\/td><td>'+x.pos+'<\/td><td class="small">'+esc(x.cls||'')+'<\/td><td>'+starsHtml(x.stars)+'<\/td><td class="n">'+ovrBadge(x.ovr)+'<\/td><td>'+ctLink(x.from)+'<\/td><td>'+(x.to!=null ? ctLink(x.to) : '<span class="muted small">Left FBS<\/span>')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table>'+(list.length>150?'<div class="small muted">Showing the top 150 of '+list.length+'.<\/div>':'')+'<\/div>';
+  var tm = cfbPortalTeams(log);
+  h += '<div><h3 style="margin-top:0">Portal class rankings<\/h3><table class="compact"><thead><tr><th class="nosort">#<\/th><th class="nosort">School<\/th><th class="nosort n">In<\/th><th class="nosort n">Out<\/th><th class="nosort">Biggest addition<\/th><th class="nosort n">Net<\/th><\/tr><\/thead><tbody>'+tm.slice(0,30).map(function(x,i){ var net = x.inP - x.outP; return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+ctLink(x.tid, true)+'<\/td><td class="n">'+x.inN+'<\/td><td class="n">'+x.outN+'<\/td><td class="small">'+(x.best ? esc(x.best.name)+' ('+x.best.pos+', '+x.best.ovr+')' : '')+'<\/td><td class="n"><span class="delta '+(net>=0?'up':'down')+'">'+(net>0?'+':'')+net+'<\/span><\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div><\/div><\/div>';
+  return h;
+}
+function cfbTeamPortalHTML(tid){
+  var C = S.cfb, ys = Object.keys(C.portal||{}).map(Number).sort(function(a,b){ return b-a; }); if(!ys.length) return '';
+  var Y = ys[0], log = C.portal[Y], ins = log.filter(function(x){ return x.to===tid; }), outs = log.filter(function(x){ return x.from===tid; });
+  if(!ins.length && !outs.length) return '';
+  function row(x, other){ var q = cfbFind(x.id); return '<tr><td>'+(q ? cpLink(q) : esc(x.name))+'<\/td><td>'+x.pos+'<\/td><td>'+starsHtml(x.stars)+'<\/td><td class="n">'+ovrBadge(x.ovr)+'<\/td><td class="small">'+(other!=null ? ctLink(other) : '<span class="muted">Left FBS<\/span>')+'<\/td><\/tr>'; }
+  return '<h3>'+Y+' transfer portal<\/h3><div class="small muted" style="margin-bottom:4px">'+ins.length+' in · '+outs.length+' out<\/div><table class="compact"><tbody>'+(ins.length ? '<tr><td colspan="5" class="small"><b>Arrivals<\/b><\/td><\/tr>'+ins.map(function(x){ return row(x, x.from); }).join('') : '')+(outs.length ? '<tr><td colspan="5" class="small"><b>Departures<\/b><\/td><\/tr>'+outs.map(function(x){ return row(x, x.to); }).join('') : '')+'<\/tbody><\/table>';
+}
+
+/* ---------- weekly recaps: headlines, players of the week, top performers, poll movers ---------- */
+var CFB_WK_CACHE = {};
+function cfbPool(){
+  var C = S.cfb, pool = S.players.filter(function(p){ return p.cfb; }), seen = {};   // drafted players first: they carry the full college file
+  pool = pool.concat(C.players);
+  Object.keys(C.cls).forEach(function(y){ pool = pool.concat(C.cls[y].list); });
+  return pool.filter(function(p){ if(seen[p.id]) return false; seen[p.id] = 1; return true; });
+}
+function cfbSeasonLine(p, Y){ var Z = S.cfb.seasons[Y]; return (Z && Z.st && Z.st[p.id]) || (p.cfb ? p.cfb.stats && p.cfb.stats[Y] : p.stats && p.stats[Y]) || null; }
+function cfbWeekLines(Y, w){
+  var key = Y+'_'+w+'_'+(S.live ? S.live.wk : 'x'); if(CFB_WK_CACHE[key]) return CFB_WK_CACHE[key];
+  var out = [];
+  cfbPool().forEach(function(p){
+    var s = cfbSeasonLine(p, Y); if(!s || !s.gp) return;
+    var log = cfbGameLog(p, Y, s);
+    for(var i=0;i<log.length;i++) if(log[i].g.w===w){ var l = log[i]; l.p = p; l.tid = s.tid; out.push(l); break; }
+  });
+  CFB_WK_CACHE = {}; CFB_WK_CACHE[key] = out;
+  return out;
+}
+function wkOff(l){ return (l.pyds||0)/25 + (l.ptd||0)*4 - (l.p.pos==='QB' ? (l.int||0)*2 : 0) + ((l.ryds||0)+(l.recyds||0))/10 + ((l.rtd||0)+(l.rectd||0))*6 + (l.rec||0)*.5; }
+function wkDef(l){ return (l.tkl||0) + (l.sck||0)*4 + (l.tfl||0)*1.5 + (l.int||0)*5 + (l.pd||0) + (l.ff||0)*3; }
+function wkSpec(l){ return (l.fgm||0)*3 - ((l.fga||0)-(l.fgm||0))*2 + (l.xpm||0)*.5; }
+function wkLine(l){
+  var p = l.p;
+  if(p.pos==='K') return (l.fgm||0)+'/'+(l.fga||0)+' FG, '+(l.xpm||0)+' XP';
+  if(SIDE[p.pos]==='def') return [l.tkl ? l.tkl+' tkl' : '', l.sck ? l.sck+' sck' : '', l.tfl ? l.tfl+' TFL' : '', l.int ? l.int+' INT' : '', l.ff ? l.ff+' FF' : '', l.pd ? l.pd+' PD' : ''].filter(Boolean).join(', ');
+  var a = [];
+  if(l.att) a.push((l.cmp||0)+'/'+l.att+', '+(l.pyds||0)+' yds, '+(l.ptd||0)+' TD'+(l.int ? ', '+l.int+' INT' : ''));
+  if(l.ryds && (p.pos!=='QB' || l.ryds >= 40)) a.push((l.car||l.ratt||'')+(l.car||l.ratt ? ' car, ' : '')+l.ryds+' rush yds'+(l.rtd ? ', '+l.rtd+' TD' : ''));
+  if(l.rec) a.push(l.rec+' rec, '+(l.recyds||0)+' yds'+(l.rectd ? ', '+l.rectd+' TD' : ''));
+  return a.join(' · ');
+}
+function cfbGameResultText(g, rk){ var hw = g.hs > g.as, w = hw ? g.h : g.a, l = hw ? g.a : g.h; return {w:w, l:l, ws:Math.max(g.hs,g.as), ls:Math.min(g.hs,g.as)}; }
+function rkName(id, rk, full){ return (rk[id] ? 'No. '+rk[id]+' ' : '')+ctLink(id, full); }
+function cfbHeadlines(Y, w){
+  var Z = S.cfb.seasons[Y], pre = cfbRankMap(Y, w-1), out = [];
+  Z.games.filter(function(g){ return g.w===w; }).forEach(function(g){
+    var r = cfbGameResultText(g, pre), rw = pre[r.w]||99, rl = pre[r.l]||99, m = r.ws - r.ls, sc = r.ws+'–'+r.ls, pr = 0, t = '';
+    if(g.name==='National Championship'){ t = '🏆 '+rkName(r.w, pre, true)+' wins the national championship, beating '+rkName(r.l, pre, true)+' '+sc+(g.ot?' in overtime':'')+'.'; pr = 100; }
+    else if(g.kind==='cfp'){ t = '🏈 '+esc(g.name)+': '+rkName(r.w, pre, true)+(m<=7 ? ' survives ' : m>=21 ? ' rolls past ' : ' beats ')+rkName(r.l, pre, true)+' '+sc+(g.ot?' (OT)':'')+'.'; pr = 90; }
+    else if(g.kind==='ccg'){ t = '🏆 '+rkName(r.w, pre, true)+' wins the '+esc(g.name.replace(' Championship',''))+' title, '+sc+' over '+rkName(r.l, pre, true)+'.'; pr = 80 - Math.min(rw, 30); }
+    else if(rl <= 25 && rw - rl >= 8){ t = '🚨 UPSET: '+(rw===99 ? 'Unranked ' : '')+rkName(r.w, pre, true)+' stuns '+rkName(r.l, pre, true)+', '+sc+(g.ot?' in overtime':'')+'.'; pr = 70 + (26-rl); }
+    else if(rw <= 25 && rl <= 25){ t = '⭐ '+rkName(r.w, pre, true)+(m<=3 ? ' edges ' : m>=21 ? ' blows out ' : ' beats ')+rkName(r.l, pre, true)+' '+sc+' in a top-25 showdown'+(g.ot?' that went to overtime':'')+'.'; pr = 60 - (rw+rl)/4; }
+    else if(g.ot && (rw<=25 || rl<=25)){ t = '⏱️ '+rkName(r.w, pre, true)+' outlasts '+rkName(r.l, pre, true)+' '+sc+' in '+(g.ot>1 ? g.ot+' overtimes' : 'overtime')+'.'; pr = 45; }
+    else if(rw <= 10 && m >= 35){ t = '💥 '+rkName(r.w, pre, true)+' cruises past '+ctLink(r.l, true)+', '+sc+'.'; pr = 20; }
+    else if(g.kind==='bowl'){ t = '🏟️ '+esc(g.name)+': '+rkName(r.w, pre, true)+' beats '+rkName(r.l, pre, true)+' '+sc+'.'; pr = 15 + Math.max(0, 26 - Math.min(rw, rl)); }
+    if(t) out.push({t:t, pr:pr});
+  });
+  var lines = cfbWeekLines(Y, w);
+  lines.forEach(function(l){
+    var p = l.p, t = '', pr = 0;
+    if((l.pyds||0) >= 400 || (l.ptd||0) >= 5) { t = '🔥 '+cpLink(p)+' ('+ctLink(l.tid)+') threw for '+l.pyds+' yards and '+l.ptd+' TD'; pr = 35 + (l.pyds-400)/20 + l.ptd*2; }
+    else if((l.ryds||0) >= 200) { t = '🔥 '+cpLink(p)+' ('+ctLink(l.tid)+') ran for '+l.ryds+' yards'+(l.rtd ? ' and '+l.rtd+' TD' : ''); pr = 35 + (l.ryds-200)/10; }
+    else if((l.recyds||0) >= 180) { t = '🔥 '+cpLink(p)+' ('+ctLink(l.tid)+') caught '+l.rec+' passes for '+l.recyds+' yards'; pr = 32 + (l.recyds-180)/10; }
+    else if((l.sck||0) >= 3) { t = '🔥 '+cpLink(p)+' ('+ctLink(l.tid)+') had '+l.sck+' sacks'; pr = 32 + l.sck*2; }
+    else if((l.int||0) >= 2 && SIDE[p.pos]==='def') { t = '🔥 '+cpLink(p)+' ('+ctLink(l.tid)+') picked off '+l.int+' passes'; pr = 30; }
+    if(t) out.push({t:t+'.', pr:pr});
+  });
+  return out.sort(function(a,b){ return b.pr - a.pr; });
+}
+function cfbPOW(Y, w){
+  var lines = cfbWeekLines(Y, w), recs = {};
+  S.cfb.seasons[Y].games.forEach(function(g){ if(g.w===w){ recs[g.h] = g.hs > g.as; recs[g.a] = g.as > g.hs; } });
+  function best(f, filt){ var l = lines.filter(filt).map(function(x){ return {l:x, v:f(x) + (recs[x.tid] ? 3 : 0)}; }).sort(function(a,b){ return b.v-a.v; }); return l; }
+  var off = best(wkOff, function(x){ return SIDE[x.p.pos]==='off' && !isOL(x.p.pos); }), def = best(wkDef, function(x){ return SIDE[x.p.pos]==='def' && x.p.pos!=='K' && x.p.pos!=='P'; }), sp = best(wkSpec, function(x){ return x.p.pos==='K'; });
+  var conf = {}; Object.keys(CFB_P4).forEach(function(cf){ var o = off.filter(function(x){ return cfbT(x.l.tid).conf===cf; })[0], d = def.filter(function(x){ return cfbT(x.l.tid).conf===cf; })[0]; conf[cf] = {off:o && o.l, def:d && d.l}; });
+  return {off:off.slice(0,10).map(function(x){ return x.l; }), def:def.slice(0,10).map(function(x){ return x.l; }), sp:sp.slice(0,3).map(function(x){ return x.l; }), conf:conf};
+}
+function powCard(title, l){
+  if(!l) return '';
+  var g = l.g, home = g.h===l.tid, opp = home ? g.a : g.h, my = home ? g.hs : g.as, th = home ? g.as : g.hs;
+  return '<div class="powcard" style="border-top:4px solid '+cfbHex(l.tid)+'"><div class="small muted">'+title+'<\/div><div class="row" style="gap:10px;align-items:center;margin-top:4px">'+cfbHead(l.p, 56)+'<div><div style="font-weight:800;font-size:16px">'+cpLink(l.p)+'<\/div><div class="small muted">'+l.p.pos+' · '+ctLink(l.tid, true)+'<\/div><\/div><\/div><div style="margin-top:6px">'+wkLine(l)+'<\/div><div class="small muted">'+(my>th?'W':'L')+' '+my+'–'+th+(home||g.n?' vs ':' @ ')+ctLink(opp)+'<\/div><\/div>';
+}
+function cfbVisWeeks(Y){ var Z = S.cfb.seasons[Y], vis = cfbVis(Y), ws = []; for(var w=1; w<=Math.min(17, vis); w++) if(Z.games.some(function(g){ return g.w===w; })) ws.push(w); return ws; }
+function renderCfbWeek(){
+  var Y = cfbY(), Z = S.cfb.seasons[Y], ws = cfbVisWeeks(Y);
+  if(!ws.length) return '<div class="card empty">Weekly recaps start after Week 1 of the '+Y+' season.<\/div>';
+  var w = UI.cww!=null && ws.indexOf(+UI.cww)>=0 ? +UI.cww : ws[ws.length-1];
+  var h = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">'+Y+' · '+CFB_WEEK_NAME(w)+' recap<\/h2>'+cfbYearSel(Y)+'<\/div><div class="wkbar">'+ws.map(function(x){ return '<a class="wkchip'+(x===w?' on':'')+'" data-cww="'+x+'">'+(x<=12 ? 'Wk '+x : x===13 ? 'CCG' : x===14 ? 'CFP R1' : x===15 ? 'QF/Bowls' : x===16 ? 'Semis' : 'Title')+'<\/a>'; }).join('')+'<\/div>';
+  var hl = cfbHeadlines(Y, w);
+  h += '<h3>Headlines<\/h3><ul class="newslist">'+hl.slice(0,10).map(function(x){ return '<li class="news-li"><span>'+x.t+'<\/span><\/li>'; }).join('')+'<\/ul><\/div>';
+  var P = cfbPOW(Y, w);
+  h += '<div class="card" style="margin-top:14px"><h2>Players of the week<\/h2><div class="powgrid">'+powCard('NATIONAL OFFENSIVE PLAYER OF THE WEEK', P.off[0])+powCard('NATIONAL DEFENSIVE PLAYER OF THE WEEK', P.def[0])+powCard('SPECIAL TEAMS PLAYER OF THE WEEK', P.sp[0])+'<\/div>';
+  h += '<h3>Conference honors<\/h3><table class="compact"><thead><tr><th class="nosort">Conference<\/th><th class="nosort">Offense<\/th><th class="nosort">Defense<\/th><\/tr><\/thead><tbody>'+Object.keys(P.conf).map(function(cf){ var c = P.conf[cf]; return '<tr><td><b>'+cf+'<\/b><\/td><td>'+(c.off ? cpLink(c.off.p)+' <span class="small muted">'+c.off.p.pos+', '+ctLink(c.off.tid)+' — '+wkLine(c.off)+'<\/span>' : '')+'<\/td><td>'+(c.def ? cpLink(c.def.p)+' <span class="small muted">'+c.def.p.pos+', '+ctLink(c.def.tid)+' — '+wkLine(c.def)+'<\/span>' : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>';
+  var L = cfbWeekLines(Y, w);
+  function top(k, n, filt){ return L.filter(function(l){ return (l[k]||0) > 0 && (!filt || filt(l)); }).sort(function(a,b){ return b[k]-a[k]; }).slice(0, n||5); }
+  function tbl(title, k, lbl, filt){ var l = top(k, 5, filt); return '<div class="card"><h3 style="margin-top:0">'+title+'<\/h3><table class="compact"><tbody>'+l.map(function(x,i){ return '<tr><td class="muted">'+(i+1)+'<\/td><td><span class="pcell">'+cfbHead(x.p, 24)+cpLink(x.p)+'<\/span><\/td><td>'+ctLink(x.tid)+'<\/td><td class="n"><b>'+x[k]+'<\/b> <span class="small muted">'+lbl+'<\/span><\/td><td class="small muted">'+wkLine(x)+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div>'; }
+  h += '<h2 style="margin:18px 0 8px">Top performers<\/h2><div class="grid g2">'+tbl('Passing','pyds','yds')+tbl('Rushing','ryds','yds')+tbl('Receiving','recyds','yds')+tbl('Tackles','tkl','tkl', function(l){ return SIDE[l.p.pos]==='def'; })+tbl('Sacks','sck','sck')+tbl('Interceptions','int','INT', function(l){ return SIDE[l.p.pos]==='def'; })+'<\/div>';
+  // poll movers
+  var before = cfbRankMap(Y, w-1), after = cfbRankMap(Y, w), ids = {}; Object.keys(before).concat(Object.keys(after)).forEach(function(k){ ids[k]=1; });
+  var mv = Object.keys(ids).map(function(k){ var b = before[k]||26, a = after[k]||26; return {id:+k, b:before[k], a:after[k], d:b-a}; });
+  var up = mv.filter(function(x){ return x.a && x.d > 0; }).sort(function(a,b){ return b.d-a.d; }).slice(0,5), down = mv.filter(function(x){ return x.d < 0; }).sort(function(a,b){ return a.d-b.d; }).slice(0,5);
+  function mvRow(x){ return '<tr><td>'+ctLink(x.id, true)+'<\/td><td class="small">'+(x.b ? 'No. '+x.b : 'Unranked')+' → '+(x.a ? '<b>No. '+x.a+'<\/b>' : 'Unranked')+'<\/td><td class="n"><span class="delta '+(x.d>0?'up':'down')+'">'+(x.d>0?'▲':'▼')+Math.abs(x.d)+'<\/span><\/td><\/tr>'; }
+  h += '<div class="grid g2" style="margin-top:14px"><div class="card"><h2>Poll movers<\/h2><table class="compact"><tbody>'+up.map(mvRow).join('')+down.map(mvRow).join('')+'<\/tbody><\/table><a class="small" href="#c-poll">Full Top 25 →<\/a><\/div>';
+  var Ah = cfbAwards(Y, w), Ab = w > 1 ? cfbAwards(Y, w-1) : null, prevRank = {}; if(Ab) Ab.heis.forEach(function(x,i){ prevRank[x.id] = i+1; });
+  h += '<div class="card"><h2>Heisman watch after '+CFB_WEEK_NAME(w)+'<\/h2><table class="compact"><tbody>'+Ah.heis.slice(0,6).map(function(x,i){ var p = cfbFind(x.id); if(!p) return ''; var s = cfbLineThrough(p, Y, w) || {}, pr = prevRank[x.id]; return '<tr><td class="muted">'+(i+1)+'<\/td><td>'+cpLink(p)+' <span class="small muted">'+p.pos+'<\/span><\/td><td>'+ctLink(s.tid!=null ? s.tid : cfbTid(p))+'<\/td><td class="small">'+cfbStatSummary(p, s)+'<\/td><td class="small">'+(Ab ? (pr ? (pr>i+1 ? '<span class="delta up">▲'+(pr-i-1)+'<\/span>' : pr<i+1 ? '<span class="delta down">▼'+(i+1-pr)+'<\/span>' : '—') : '<span class="badge green">New<\/span>') : '')+'<\/td><\/tr>'; }).join('')+'<\/tbody><\/table><\/div><\/div>';
+  return h;
+}
+function cfbWeekPreviewHTML(Y, vis){
+  var ws = cfbVisWeeks(Y); if(!ws.length) return '';
+  var w = ws[ws.length-1], hl = cfbHeadlines(Y, w).slice(0,4), P = cfbPOW(Y, w);
+  return '<div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">'+CFB_WEEK_NAME(w)+' recap<\/h2><a class="btn" href="#c-week">Full recap →<\/a><\/div><ul class="newslist" style="margin-top:8px">'+hl.map(function(x){ return '<li class="news-li"><span>'+x.t+'<\/span><\/li>'; }).join('')+'<\/ul><div class="powgrid">'+powCard('OFFENSIVE PLAYER OF THE WEEK', P.off[0])+powCard('DEFENSIVE PLAYER OF THE WEEK', P.def[0])+'<\/div><\/div>';
+}
+
+// in-depth analysis of one pick: value, fit, depth chart, college résumé, athletic profile, who he was picked over
+function drAnalysisHTML(rows, idx){
+  var r = rows[idx], g = drGrade(r), p = g ? g.p : null, t = teamById(r.teamId), col = TEAM_COLOR[t.abbr] || '#555', Y = S.year;
+  var h = '<div class="card droom-spot" style="margin-top:12px;border-top:4px solid '+col+'"><div class="row" style="gap:16px;align-items:center">'+(p ? cfbHead(p, 96) : '')+'<div style="flex:1;min-width:220px"><div class="small muted">ROUND '+r.round+' · PICK '+r.pick+' · '+esc(t.city+' '+t.name).toUpperCase()+(r.viaTeam!=null ? ' (VIA '+teamById(r.viaTeam).abbr+')' : '')+'<\/div><div class="spot-name">'+(p ? cpLink(p) : esc(r.name))+'<\/div><div class="muted">'+r.pos+' · '+esc(r.college||'')+(p ? ' · '+cfbCls(p, Y-1)+' · age '+(18+p.yrs)+' · '+htStr(p.ht)+', '+p.wt+' lbs' : '')+'<\/div>'+(g ? '<div style="margin-top:6px">'+drGradeBadge(g)+' <b>'+g.note+'<\/b><\/div>' : '')+'<\/div>'+(p && p.combine ? '<div class="spot-stats">'+[['Board', '#'+p.rank],['Grade', p.grade.toFixed(2)],['College', p.col],['NFL now', r.nfl!=null ? r.nfl : '—'],['40', p.combine.f40 ? p.combine.f40.toFixed(2) : '—'],['RAS', p.combine.ras!=null ? p.combine.ras.toFixed(1) : '—']].map(function(x){ return '<div class="tile"><div class="k">'+x[0]+'<\/div><div class="v">'+x[1]+'<\/div><\/div>'; }).join('')+'<\/div>' : '')+'<\/div>';
+  if(!p){ return h + '<p class="small muted">An imported prospect — no college file to analyze.<\/p><\/div>'; }
+  var cl = S.cfb.cls[Y], list = cl ? cl.list : [], before = rows.slice(0, idx), takenIds = {}; before.forEach(function(x){ if(x.cfbId!=null) takenIds[x.cfbId] = 1; });
+  var posBoard = list.filter(function(q){ return q.pos===p.pos; }).sort(function(a,b){ return a.rank-b.rank; }), posRank = posBoard.indexOf(p)+1;
+  var posGone = before.filter(function(x){ return x.pos===p.pos; }).length;
+  var avail = list.filter(function(q){ return !takenIds[q.id] && q.id!==p.id; }).sort(function(a,b){ return a.rank-b.rank; });
+  var passed = avail.filter(function(q){ return q.rank < p.rank; }).slice(0,3), nextPos = avail.filter(function(q){ return q.pos===p.pos; })[0];
+  var diff = r.pick - p.rank, val = [];
+  val.push('The No. '+posRank+' '+posWord(p.pos)+' on the board and No. '+p.rank+' overall, taken with pick '+r.pick+' — '+(diff >= 15 ? 'a real bargain, '+diff+' spots after his ranking' : diff >= 5 ? 'a bit of value, '+diff+' spots after his ranking' : diff <= -20 ? 'a reach of '+(-diff)+' spots ahead of his ranking' : diff <= -6 ? 'a little early, '+(-diff)+' spots ahead of his ranking' : 'right where the board had him')+'.');
+  val.push(posGone ? posGone+' '+posWord(p.pos)+(posGone>1?'s':'')+' went before him.' : 'He was the first '+posWord(p.pos)+' off the board.');
+  if(passed.length) val.push(t.abbr+' passed on '+passed.map(function(q){ return cpLink(q)+' ('+q.pos+', #'+q.rank+')'; }).join(', ')+'.');
+  if(nextPos) val.push('Next '+posWord(p.pos)+' still available: '+cpLink(nextPos)+' (#'+nextPos.rank+').');
+  var fit = [], need = (UI.drNeeds[r.teamId]||[]), ni = need.indexOf(r.pos);
+  fit.push(ni===0 ? 'Fills '+t.abbr+'\'s <b>biggest need<\/b>.' : ni>0 ? 'Fills one of '+t.abbr+'\'s top needs ('+need.join(', ')+').' : t.abbr+'\'s top needs were '+need.join(', ')+' — this is a best-player-available pick.');
+  var depth = S.players.filter(function(q){ return q.teamId===r.teamId && !q.retired && q.pos===p.pos; }).sort(function(a,b){ return b.ovr-a.ovr; }), n = SLOTS[p.pos]||1, starterLine = depth[n-1];
+  var mates = before.filter(function(x){ return x.teamId===r.teamId; });
+  if(r.nfl!=null){
+    if(!starterLine || r.nfl > starterLine.ovr) fit.push('Projects as a <b>day-one starter<\/b>: at about '+r.nfl+' as a rookie he\'s already better than '+(starterLine ? pLink(starterLine)+' ('+starterLine.ovr+')' : 'anyone on the roster')+'.');
+    else if(r.nfl >= starterLine.ovr - 4) fit.push('Will compete for a starting job right away with '+pLink(starterLine)+' ('+starterLine.ovr+', age '+starterLine.age+').');
+    else fit.push('Starts out behind '+depth.slice(0,n).map(function(q){ return pLink(q)+' ('+q.ovr+', age '+q.age+')'; }).join(' and ')+' — a developmental pick'+(depth[0] && depth[0].age >= 30 ? ', and the starter ahead of him is aging' : '')+'.');
+  }
+  var sf = schemeFit({pos:p.pos, arch:p.arch}, t);
+  if(sf.scheme) fit.push('As a '+esc(p.arch||'')+', he\'s '+(sf.label==='Great fit' ? 'a <b>great fit<\/b>' : sf.label==='Poor fit' ? 'a <b>poor fit<\/b>' : 'an <b>OK fit<\/b>')+' for '+t.abbr+'\'s '+esc(sf.scheme)+' '+(SIDE[p.pos]==='off'?'offense':'defense')+'.');
+  if(mates.length) fit.push('Joins '+t.abbr+'\'s earlier picks: '+mates.map(function(x){ return esc(x.name)+' ('+x.pos+', #'+x.pick+')'; }).join(', ')+'.');
+  var car = cfbCareer(p), ys = Object.keys(p.stats||{}).map(Number).filter(function(y){ return p.stats[y].gp; }).sort(function(a,b){ return a-b; }), starts = ys.filter(function(y){ return p.stats[y].role==='Starter'; }).length, last = ys.length ? p.stats[ys[ys.length-1]] : null;
+  var res = [];
+  res.push((starts ? starts+'-year starter' : 'Never a full-time starter')+(ys.length ? ' over '+ys.length+' season'+(ys.length>1?'s':'')+' at '+ctLink(p.tid, true) : '')+(p.moves && p.moves.length ? ' (transferred in from '+ctLink(p.moves[0].from)+')' : '')+'. '+(cfbStatSummary(p, car) ? 'Career: '+cfbStatSummary(p, car)+'.' : ''));
+  if(last) res.push('Final season: '+cfbStatSummary(p, last)+' — his team went '+cfbRecCell(ys[ys.length-1], last.tid).replace(/<[^>]+>/g,'')+'.');
+  var aw = (p.aw||[]); if(aw.length) res.push('Honors: '+aw.map(function(a){ return '<span class="badge gold">'+esc(a)+'<\/span>'; }).join(' '));
+  res.push(starsHtml(p.stars)+' '+p.stars+'-star recruit'+(p.recRank && p.recRank<=300 ? ', No. '+p.recRank+' nationally' : '')+'.'+(p.under ? ' Left school early.' : ''));
+  var c = p.combine || {}, ath = [];
+  if(c.ras!=null) ath.push((c.ras >= 9 ? 'Elite tester' : c.ras >= 7.5 ? 'Plus athlete' : c.ras >= 5 ? 'Average athlete for the position' : c.ras >= 3 ? 'Below-average tester' : 'Poor testing numbers')+' (RAS '+c.ras.toFixed(1)+').');
+  var dr = [c.f40 ? c.f40.toFixed(2)+' forty' : '', c.vert ? c.vert+'″ vertical' : '', c.broad ? Math.floor(c.broad/12)+'′'+(c.broad%12)+'″ broad' : '', c.bench ? c.bench+' bench reps' : '', c.cone ? c.cone.toFixed(2)+' 3-cone' : ''].filter(Boolean);
+  if(dr.length) ath.push(dr.join(' · ')+'.');
+  var rep = p.attrOff ? cfbReport(p, c) : {good:[], bad:[]};
+  var proj = r.nfl!=null ? 'Expected to start his career around a '+r.nfl+' NFL rating'+(p.grade >= 6.7 ? ' — scouts see Pro Bowl potential' : p.grade >= 6.4 ? ' — a likely long-term starter' : p.grade >= 6.1 ? ' — should become a starter within a couple of years' : ' — most likely a rotational player or special-teamer early on')+'.' : '';
+  function sec(title, arr){ return arr.length ? '<div class="an-sec"><div class="prof-h">'+title+'<\/div><p>'+arr.join(' ')+'<\/p><\/div>' : ''; }
+  h += '<div class="an-grid">'+sec('Value', val)+sec('Team fit', fit)+sec('College résumé', res)+sec('Athletic profile', ath)+
+    (rep.good.length ? '<div class="an-sec"><div class="prof-h">Strengths<\/div><ul>'+rep.good.map(function(x){ return '<li>'+esc(x)+'<\/li>'; }).join('')+'<\/ul><div class="prof-h">Concerns<\/div><ul>'+rep.bad.map(function(x){ return '<li>'+esc(x)+'<\/li>'; }).join('')+'<\/ul><\/div>' : '')+
+    sec('Projection', [proj, p.comp ? 'Pro comparison: <b>'+esc(p.comp)+'<\/b>.' : ''].filter(Boolean))+'<\/div>';
+  h += '<div class="small muted" style="margin-top:6px">Click any pick in the list below to read its analysis.<\/div><\/div>';
+  return h;
+}
+
+/* ---------- season recaps for players (NFL and college) ---------- */
+function ordinal(n){ var s = ['th','st','nd','rd'], v = n % 100; return n + (s[(v-20)%10] || s[v] || s[0]); }
+var NFL_FINISH = ['missed the playoffs', 'lost in the Wild Card round', 'lost in the Divisional round', 'lost in the conference championship', 'lost in the Super Bowl', 'won the Super Bowl'];
+function nflSeasonRecap(p, y, idx){
+  var s = p.stats[y]; if(!s) return '';
+  var ss = seasonOf(y), st = ss && ss.standings[s.tid], t = teamById(s.tid), bits = [];
+  var rt = p.ratings.filter(function(r){ return r.y===y; })[0], prev = p.ratings[p.ratings.indexOf(rt)-1];
+  var age = s.age || '';
+  if(!s.gp){ bits.push('Didn\'t play in '+y+(t ? ' ('+t.abbr+')' : '')+'.'); }
+  else {
+    bits.push('In his '+ordinal(idx+1)+' season'+(age ? ' (age '+age+')' : '')+', he '+(s.gs >= 15 ? 'started '+s.gs+' games' : s.gs >= 1 ? 'started '+s.gs+' of '+s.gp+' games' : 'played in '+s.gp+' games as a backup')+' for the '+tLink(s.tid, true)+(st ? ' ('+recStr(st)+', '+NFL_FINISH[st.finish||0]+')' : '')+(s.split ? ', after a deadline trade from '+teamById(s.split.tid).abbr : '')+'.');
+    bits.push(statLine(p, y)+'.');
+    if(FANPOS(p)){ var rk = fanRank(p, y); bits.push('That made him '+(rk<=3 ? 'one of the top fantasy '+p.pos+'s' : rk<=12 ? 'a top-12 fantasy '+p.pos : rk<=24 ? 'a solid fantasy '+p.pos : 'a depth fantasy option')+' ('+p.pos+rk+', '+fmt1(fpts(s))+' pts).'); }
+  }
+  var aw = (p.awards||[]).filter(function(a){ return +a.slice(0,4)===y; }).map(function(a){ return a.slice(5); });
+  if(aw.length) bits.push('Honors: '+aw.map(function(a){ return '<span class="badge gold">'+esc(a)+'<\/span>'; }).join(' ')+'.');
+  if(rt && prev){ var d = rt.ovr - prev.ovr; bits.push(d >= 3 ? 'Took a big step forward: '+prev.ovr+' → '+rt.ovr+'.' : d <= -3 ? 'Slipped from '+prev.ovr+' to '+rt.ovr+'.' : 'Held steady around '+rt.ovr+'.'); }
+  var notes = (p.log||[]).filter(function(l){ return +l.slice(0,4)===y; }).map(function(l){ return esc(l.slice(6)); });
+  if(notes.length) bits.push(notes.slice(0,3).join('. ')+'.');
+  return bits.join(' ');
+}
+function seasonRecapsHTML(p){
+  var yrs = Object.keys(p.stats||{}).map(Number).sort(function(a,b){ return a-b; }); if(!yrs.length) return '';
+  return '<h3>Season recaps<\/h3><div class="recaps">'+yrs.slice().reverse().map(function(y, i){ var r = nflSeasonRecap(p, y, yrs.indexOf(y)), s = p.stats[y]; return '<details class="recap"'+(i===0?' open':'')+'><summary><b>'+y+'<\/b> · '+(s.tid!=null ? teamById(s.tid).abbr : '')+' · '+statLine(p, y)+'<\/summary><p>'+r+'<\/p><\/details>'; }).join('')+'<\/div>';
+}
+function cfbSeasonRecap(p, c, y){
+  var s = c.stats[y]; if(!s) return '';
+  var Z = S.cfb.seasons[y], t = cfbT(s.tid), bits = [];
+  if(!s.gp) return 'Redshirted at '+ctLink(s.tid, true)+' as a '+esc(s.cls||'freshman')+', practicing with the team without burning a year of eligibility.';
+  var r = Z ? cfbRecs(Z.games, cfbVis(y)||17)[s.tid] : null, post = Z && cfbVis(y)>=17 ? cfbPostseason(Z, s.tid) : [], fr = Z && Z.polls[17] && cfbVis(y)>=17 ? Z.polls[17].indexOf(s.tid) : -1;
+  bits.push('As a '+esc((s.cls||'').replace('FR','freshman').replace('SO','sophomore').replace('JR','junior').replace('SR','senior').replace('RS ','redshirt '))+', he '+(s.role==='Starter' ? 'started '+s.gp+' games' : 'played in '+s.gp+' games off the bench')+' for '+ctLink(s.tid, true)+(r ? ' ('+r.w+'–'+r.l+(fr>=0 ? ', finished No. '+(fr+1) : '')+')' : '')+'.');
+  bits.push(cfbStatSummary(p, s)+'.');
+  if(Z && Z.champ===s.tid && cfbVis(y)>=17) bits.push('🏆 Won the national championship.');
+  else if(post.length) bits.push(post[post.length-1]+'.');
+  var aw = (c.aw||[]).filter(function(a){ return +a.slice(0,4)===y; }).map(function(a){ return a.slice(5); });
+  if(aw.length) bits.push('Honors: '+aw.map(function(a){ return '<span class="badge gold">'+esc(a)+'<\/span>'; }).join(' ')+'.');
+  var ys = Object.keys(c.stats).map(Number).sort(function(a,b){ return a-b; }), pi = ys.indexOf(y), prev = pi > 0 ? c.stats[ys[pi-1]] : null;
+  if(prev){ var d = s.ovr - prev.ovr; bits.push(d >= 5 ? 'A breakout year: his rating jumped from '+prev.ovr+' to '+s.ovr+'.' : d >= 2 ? 'Improved from '+prev.ovr+' to '+s.ovr+'.' : 'Rated '+s.ovr+'.'); }
+  (c.moves||[]).forEach(function(m){ if(m.y===y) bits.push('First season after transferring from '+ctLink(m.from, true)+'.'); });
+  return bits.join(' ');
+}
+function cfbSeasonRecapsHTML(p, c){
+  var ys = Object.keys(c.stats||{}).map(Number).sort(function(a,b){ return a-b; }); if(!ys.length) return '';
+  return '<h3>Season recaps<\/h3><div class="recaps">'+ys.slice().reverse().map(function(y, i){ var s = c.stats[y]; return '<details class="recap"'+(i===0?' open':'')+'><summary><b>'+y+'<\/b> · '+cfbT(s.tid).abbr+' · '+esc(s.cls||'')+' · '+(s.gp ? cfbStatSummary(p, s) : 'Redshirt')+'<\/summary><p>'+cfbSeasonRecap(p, c, y)+'<\/p><\/details>'; }).join('')+'<\/div>';
+}
+
+/* ---------- college lineups on the field (current and past seasons) ---------- */
+function cfbDepthAt(tid, y){
+  var C = S.cfb, cur = cfbCurY(), d = {}; POS_LIST.forEach(function(x){ d[x] = []; });
+  if(y==null || (y===cur && !C.seasons[cur].done) || (y===cur && C.players.some(function(p){ return p.tid===tid && p.stats[y]; }) && false)){
+    var dd = cfbDepth(tid, cur); POS_LIST.forEach(function(x){ d[x] = dd[x].slice(); }); return d;
+  }
+  var refY = S.live ? S.live.y : S.year, have = {};
+  cfbPool().forEach(function(p){
+    var s = cfbSeasonLine(p, y); if(!s || s.tid!==tid || !s.gp) return;
+    var v = Object.create(p); v.ovr = s.ovr; v._role = s.role; v.age = p.cfb ? 18 + (p.cfb.yrs||4) - (p.draftYear - 1 - y) : Math.max(18, p.age - (refY - y) + (C.seasons[refY] && !C.seasons[refY].done ? 0 : 1)); v._past = true;
+    d[p.pos].push(v); have[p.id] = 1;
+  });
+  ((C.seasons[y] && C.seasons[y].ros || {})[tid] || []).forEach(function(r){ if(have[r[0]]) return; d[r[2]].push(cfbGhost(r, tid)); });
+  POS_LIST.forEach(function(x){ d[x].sort(function(a,b){ return (a._role==='Starter'?0:1)-(b._role==='Starter'?0:1) || b.ovr-a.ovr; }); });
+  return d;
+}
+function cfbFieldChip(p, x, y, lab){
+  if(!p) return '<div class="fchip empty" style="left:'+x+'%;top:'+y+'%"><div class="fcard"><div class="fmeta"><span class="fpos">'+lab+'<\/span><span class="fage">—<\/span><\/div><\/div><\/div>';
+  var last = p.name.replace(/\s+(Jr\.|II|III|IV)$/,'').split(' ').slice(-1)[0];
+  return '<div class="fchip" data-cp="'+p.id+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(p.name)+' · '+p.pos+' · rated '+p.ovr+' · age '+p.age+'">'+cfbHead(p, 38)+'<div class="fcard"><div class="fname">'+esc(last)+'<\/div><div class="fmeta"><span class="fpos">'+lab+'<\/span>'+ovrBadge(p.ovr)+'<span class="fage">'+p.age+'y<\/span><\/div><\/div><\/div>';
+}
+function cfbFieldView(d, side){
+  var g = function(pos, i){ return (d[pos]||[])[i]; }, h = '<div class="field '+side+'"><div class="los"><\/div>';
+  for(var i=1;i<10;i++) h += '<div class="yl" style="top:'+(i*10)+'%"><\/div>';
+  if(side==='off') h += '<div class="flabel">Offense<\/div>' + cfbFieldChip(g('WR',0), 7, 30, 'WR1') + cfbFieldChip(g('WR',2), 18, 46, 'SLOT') + cfbFieldChip(g('OT',0), 30, 27, 'LT') + cfbFieldChip(g('OG',0), 40, 42, 'LG') + cfbFieldChip(g('C',0), 50, 27, 'C') + cfbFieldChip(g('OG',1), 60, 42, 'RG') + cfbFieldChip(g('OT',1), 70, 27, 'RT') + cfbFieldChip(g('TE',0), 81, 36, 'TE') + cfbFieldChip(g('WR',1), 93, 30, 'WR2') + cfbFieldChip(g('QB',0), 50, 57, 'QB') + cfbFieldChip(g('RB',0), 50, 84, 'RB');
+  else h += '<div class="flabel">Defense (nickel)<\/div>' + cfbFieldChip(g('CB',0), 7, 70, 'CB1') + cfbFieldChip(g('CB',2), 18, 52, 'NCB') + cfbFieldChip(g('EDGE',0), 29, 70, 'EDGE') + cfbFieldChip(g('DL',0), 43, 74, 'DT') + cfbFieldChip(g('DL',1), 57, 74, 'DT') + cfbFieldChip(g('EDGE',1), 71, 70, 'EDGE') + cfbFieldChip(g('CB',1), 93, 70, 'CB2') + cfbFieldChip(g('LB',0), 40, 46, 'LB') + cfbFieldChip(g('LB',1), 60, 46, 'LB') + cfbFieldChip(g('S',0), 33, 18, 'FS') + cfbFieldChip(g('S',1), 67, 18, 'SS');
+  return h + '<\/div>';
+}
+function cfbDepthTable(d){
+  var rows = [['QB','QB'],['RB','RB'],['WR','WR'],['TE','TE'],['OT','OT'],['OG','OG'],['C','C'],['EDGE','EDGE'],['DL','DT'],['LB','LB'],['CB','CB'],['S','S'],['K','K'],['P','P']];
+  function nm(p){ return '<span class="dname">'+cpLink(p)+'<\/span> <span class="small">'+ovrBadge(p.ovr)+'<\/span> <span class="small muted">'+esc(p._past ? '' : cfbCls(p))+'<\/span>'+(p._past ? nflTag(p) : ''); }
+  return '<table class="depth"><thead><tr><th class="nosort">Pos<\/th><th class="nosort">Starter<\/th><th class="nosort">Backup 1<\/th><th class="nosort">Backup 2<\/th><\/tr><\/thead><tbody>'+rows.map(function(r){
+    var list = d[r[0]]||[], n = SLOTS[r[0]]||1, col1 = list.slice(0, n), rest = list.slice(n);
+    function cell(p){ return p ? '<td>'+nm(p)+'<\/td>' : '<td class="muted small">—<\/td>'; }
+    return '<tr><th class="nosort dpos">'+r[1]+'<div class="muted small" style="font-weight:400">'+list.length+' on roster<\/div><\/th>'+(col1.length ? '<td class="st">'+col1.map(function(p){ return '<div>'+nm(p)+'<\/div>'; }).join('')+'<\/td>' : '<td class="muted">—<\/td>')+cell(rest[0])+cell(rest[1])+'<\/tr>';
+  }).join('')+'<\/tbody><\/table>';
+}
+function cfbLineupSection(tid, y){
+  var d = cfbDepthAt(tid, y), past = y!=null && !(y===cfbCurY() && !S.cfb.seasons[y].done);
+  return '<h3>'+(past ? y+' lineup &amp; depth chart' : 'Lineup &amp; depth chart')+'<\/h3><p class="small muted" style="margin-top:-4px">'+(past ? 'How '+esc(cfbT(tid).name)+' lined up in '+y+', with ratings and ages from that season and the two best backups at each spot.' : 'Starters on the field in '+esc(cfbT(tid).name)+' uniforms, with rating and age, plus the two best backups at each spot.')+'<\/p>'+
+    '<div class="lineup"><div class="fields">'+cfbFieldView(d,'off')+cfbFieldView(d,'def')+'<div class="stline">Special teams: '+['K','P'].map(function(k){ var p = (d[k]||[])[0]; return p ? '<span class="pcell">'+cfbHead(p,28)+'<span>'+k+' '+cpLink(p)+' '+ovrBadge(p.ovr)+'<\/span><\/span>' : ''; }).join(' &nbsp; ')+'<\/div><\/div><div class="depthwrap">'+cfbDepthTable(d)+'<\/div><\/div>';
+}
+// "where did he end up": draft slot and NFL rating for players who made it
+function nflTag(p){
+  var q = p.cfb ? p : null, b = q ? Object.getPrototypeOf(q) : null; if(b && b.cfb && !q.hasOwnProperty('cfb')) q = b;
+  if(q && q.draftYear) return ' <span class="badge blue nfltag" title="Drafted '+q.draftYear+', round '+q.round+', pick '+q.pick+' by '+esc(teamById(q.draftTeamId).abbr)+(q.retired ? ' · retired' : q.teamId!=null ? ' · now '+esc(teamById(q.teamId).abbr) : '')+'">🏈 '+q.draftYear+' R'+q.round+' #'+q.pick+' '+teamById(q.draftTeamId).abbr+' · NFL '+(q.retired ? peakRating(q)+' peak' : q.ovr)+'<\/span>';
+  if(p.drafted) return ' <span class="badge blue nfltag">🏈 R'+p.drafted.round+' #'+p.drafted.pick+' '+teamById(p.drafted.tid).abbr+'<\/span>';
+  return '';
 }
 
 /* ---------- boot ---------- */
@@ -7294,6 +7768,7 @@ photoCapable().then(function(c){ PHOTO.avail = !!c; if(UI.tab==='draft') render(
 DOC = normDoc(loadInitial()) || {lib:2, savedAt:0, active:null, archived:[]};
 S = DOC.active || null;
 if(S && !S.vetsSeeded && !S.seasons.length){ seedVeterans(); }
+if(EMB_GZ && typeof DecompressionStream!=='undefined'){ unGzB64(EMB_GZ.gz).then(function(txt){ var d = normDoc(JSON.parse(txt)); if(d && (d.savedAt||0) > (DOC.savedAt||0)){ DOC=d; S=DOC.active||null; reindex(); render(); } }).catch(function(){}); }
 idbGet(LS_KEY).then(function(txt){ if(!txt) return; try{ var d=normDoc(JSON.parse(txt)); if(d && (d.savedAt||0) > (DOC.savedAt||0)){ DOC=d; S=DOC.active||null; reindex(); render(); } }catch(e){} });
 reindex();
 if(DOC.savedAt) setSaveStatus('Last saved '+new Date(DOC.savedAt).toLocaleString(), '');
